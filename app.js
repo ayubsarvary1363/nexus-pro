@@ -33693,7 +33693,28 @@ async function runCycle(opts = {}) {
   if (cycleBusy) return { skipped: true, reason: "\u0686\u0631\u062E\u0647\u0654 \u0642\u0628\u0644\u06CC \u062F\u0631 \u062D\u0627\u0644 \u0627\u062C\u0631\u0627\u0633\u062A" };
   cycleBusy = true;
   try {
-    return await runCycleInner(opts);
+    const s0 = load();
+    s0.lastCycleTryAt = Date.now();
+    save(s0);
+  } catch {
+  }
+  try {
+    const r = await runCycleInner(opts);
+    try {
+      const s1 = load();
+      s1.lastCycleError = null;
+      save(s1);
+    } catch {
+    }
+    return r;
+  } catch (e) {
+    try {
+      const s2 = load();
+      s2.lastCycleError = { at: Date.now(), msg: String(e && e.message ? e.message : e) };
+      save(s2);
+    } catch {
+    }
+    throw e;
   } finally {
     cycleBusy = false;
   }
@@ -34318,8 +34339,33 @@ function reentryBlocked(stArg, coin, nowMs = Date.now()) {
     lastTrade ? Number(lastTrade.closedAt) : 0
   );
   if (!lossAt) return { blocked: false, left: 0 };
+  if (lossAt <= Number(st.reentryClearedAt || 0)) return { blocked: false, left: 0 };
   const left = Math.ceil((reMin * 6e4 - (nowMs - lossAt)) / 6e4);
   return left > 0 ? { blocked: true, left } : { blocked: false, left: 0 };
+}
+async function clearCooldowns() {
+  const st = load();
+  const before = Object.keys(st.recentLoss || {}).length + Object.keys(st.recentExit || {}).length + Object.keys(st.cooldown || {}).length;
+  st.cooldown = {};
+  st.recentExit = {};
+  st.recentLoss = {};
+  st.reentryClearedAt = Date.now();
+  save(st);
+  return { ok: true, cleared: before, at: st.reentryClearedAt };
+}
+function cooldownsNow() {
+  const st = load();
+  const out = [];
+  const coins = /* @__PURE__ */ new Set([
+    ...Object.keys(st.recentLoss || {}),
+    ...Object.keys(st.recentExit || {}),
+    ...Object.keys(st.cooldown || {})
+  ]);
+  for (const c of coins) {
+    const r = reentryBlocked(st, c);
+    if (r.blocked) out.push({ coin: c, left: r.left });
+  }
+  return out.sort((a, b2) => b2.left - a.left);
 }
 async function setReentry(min) {
   const raw = Number(min);
@@ -34405,6 +34451,15 @@ async function publicState() {
     cfg: { live: hlConfig().liveConfirm, minScore: CFG.minScore, maxPositions: maxPosOf(), minAdx: minAdxOf(st), newsFilter: newsCfgOf(st).enabled, notional: CFG.notionalUsd, leverage: CFG.leverage, slPct: CFG.slPct, tpPct: CFG.tpPct, atrStops: atrStopsOf(st), atrSlMult: CFG.atrSlMult, atrTpMult: CFG.atrTpMult },
     lastScanAt: st.lastScanAt || 0,
     lastCycleAt: st.lastCycleAt || 0,
+    cooldowns: cooldownsNow(),
+    sched: {
+      autorun: String(process.env.HL_AUTORUN || "") === "1",
+      agentKey: Boolean(process.env.HL_AGENT_KEY),
+      live: String(process.env.HL_LIVE_CONFIRM || "").toUpperCase() === "YES",
+      intervalMin: Math.max(5, Number(process.env.HL_INTERVAL_MIN) || 15),
+      lastTryAt: st.lastCycleTryAt || 0,
+      lastError: st.lastCycleError || null
+    },
     autorun: String(process.env.HL_AUTORUN || "") === "1",
     equity,
     upnl,
@@ -34494,6 +34549,7 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646 \u0648\u0631\u0648\u062F \u0645\u062C\u062F\u062F <span style="font-size:11px;color:#68788f">(\u0628\u0639\u062F \u0627\u0632 \u0647\u0631 \u0628\u0633\u062A\u0646)</span></span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setReentry(-60)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+((d.reentryMin===undefined?360:d.reentryMin)===0?"\u062E\u0627\u0645\u0648\u0634":Math.round((d.reentryMin===undefined?360:d.reentryMin)/60)+" \u0633\u0627\u0639\u062A")+'</b><button onclick="setReentry(60)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062E\u0631\u06CC\u062F \u062F\u0631 \u0631\u0648\u0646\u062F \u06A9\u0648\u062A\u0627\u0647\u200C\u0645\u062F\u062A <span style="font-size:11px;color:#68788f">(\u06F4\u0633\u0627\u0639\u062A\u0647 \u0628\u0627\u0644\u0627\u06CC EMA20 \xB7 \u0628\u062F\u0648\u0646 \u0646\u06CC\u0627\u0632 \u0628\u0647 MA50)</span></span><span class="v"><button onclick="toggleLongFlex()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.longFlex!==false?"#12301f":"#1a2334")+';color:'+(d.longFlex!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.longFlex!==false?"#1f6b4a":"#243349")+'">'+(d.longFlex!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0627\u0633\u062A\u0627\u067E \u0646\u0648\u0633\u0627\u0646\u200C\u0645\u062D\u0648\u0631 <span style="font-size:11px;color:#68788f">(\u06F1\u066B\u06F5\xD7ATR \xB7 \u0647\u062F\u0641 \u06F2\u066B\u06F5\xD7ATR)</span></span><span class="v"><button onclick="toggleAtrStops()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.atrStops!==false?"#12301f":"#1a2334")+';color:'+(d.atrStops!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.atrStops!==false?"#1f6b4a":"#243349")+'">'+(d.atrStops!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0631\u06CC\u0633\u062A \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 <span style="font-size:11px;color:#68788f">(\u0622\u0632\u0627\u062F \u06A9\u0631\u062F\u0646 \u0641\u0648\u0631\u06CC \u0647\u0645\u0647\u0654 \u0633\u06A9\u0647\u200C\u0647\u0627)</span></span><span class="v"><button onclick="clearCD()" style="padding:7px 13px;border-radius:9px;border:1px solid #2a3a52;background:#16202e;color:#e8eef7;font-size:13px;font-family:inherit">\u0631\u06CC\u0633\u062A \u06A9\u0646</button></span></div>';`,
   // ── کارت خبر ──
   `var nw=d.news||{};h+='<div class="c"><div class="t">\u0627\u062E\u0628\u0627\u0631 \u0645\u0639\u062A\u0628\u0631 '+((nw.enabled)?"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u0631\u0648\u0634\u0646":"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u062E\u0627\u0645\u0648\u0634")+'</div>';`,
   `if(nw.globalShock){h+='<div style="color:#f0596b;font-size:12.5px;line-height:1.7;padding:2px 0">\u26A0 \u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631: '+escStr(nw.globalShock)+'</div>';}`,
@@ -34576,6 +34632,7 @@ var HL_PAGE = [
   'fetch("/api/hl/public/news",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!n.enabled})})',
   '.then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0641\u06CC\u0644\u062A\u0631 \u062E\u0628\u0631\u06CC "+(x.news.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.news.enabled?"#34d399":"#f0596b");setTimeout(tick,500)}else{msg("\u062E\u0637\u0627","#f0596b")}})',
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
+  'function clearCD(){if(!confirm("\u0647\u0645\u0647\u0654 \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 \u0631\u06CC\u0633\u062A \u0634\u0648\u0646\u062F\u061F"))return;fetch("/api/hl/public/clearcd",{method:"POST"}).then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0631\u06CC\u0633\u062A \u0634\u062F \xB7 "+x.cleared+" \u0645\u0648\u0631\u062F \u0622\u0632\u0627\u062F \u0634\u062F","#34d399");setTimeout(tick,600)}else{msg("\u062E\u0637\u0627","#f0596b")}}).catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function toggleShort4h(){var n=!(window.__s4!==false);",
   'fetch("/api/hl/public/short4h",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})})',
   '.then(function(r){return r.json()}).then(function(x){if(x.ok){window.__s4=x.short4h;msg("\u0641\u06CC\u0644\u062A\u0631 \u0645\u0648\u0645\u0646\u062A\u0648\u0645 \u06F4\u0633\u0627\u0639\u062A\u0647 "+(x.short4h?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.short4h?"#34d399":"#f0596b");setTimeout(tick,500)}else{msg("\u062E\u0637\u0627","#f0596b")}})',
@@ -35935,6 +35992,7 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/reentry") return true;
   if (url.pathname === "/api/hl/public/longflex") return true;
   if (url.pathname === "/api/hl/public/atrstops") return true;
+  if (url.pathname === "/api/hl/public/clearcd") return true;
   if (url.pathname === "/api/hl/public/news") return true;
   if (!url.pathname.startsWith("/api/")) return true;
   const header = req.headers["x-app-password"];
@@ -36077,6 +36135,14 @@ var server = http2.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const r = await setLongFlex(body?.enabled);
       return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/clearcd") {
+      try {
+        const r = await clearCooldowns();
+        return sendJson(res, 200, { ok: true, cleared: r.cleared, at: r.at });
+      } catch (e) {
+        return sendJson(res, 500, { ok: false, error: e.message });
+      }
     }
     if (req.method === "POST" && pathname === "/api/hl/public/atrstops") {
       const body = await readJsonBody(req);
@@ -36576,9 +36642,15 @@ if (process.env.HL_AGENT_KEY) {
   }, 6e4);
 }
 var hlCycleBusy = false;
+var hlCycleSince = 0;
 async function runHlCycleGuarded(dryRun, tag) {
+  if (hlCycleBusy && Date.now() - hlCycleSince > 8 * 6e4) {
+    console.log("[hl-bot] \u0642\u0641\u0644 \u0686\u0631\u062E\u0647 \u067E\u0633 \u0627\u0632 \u06F8 \u062F\u0642\u06CC\u0642\u0647 \u0622\u0632\u0627\u062F \u0634\u062F (\u0686\u0631\u062E\u0647\u0654 \u0642\u0628\u0644\u06CC \u0645\u0639\u0644\u0642 \u0645\u0627\u0646\u062F\u0647 \u0628\u0648\u062F)");
+    hlCycleBusy = false;
+  }
   if (hlCycleBusy) return null;
   hlCycleBusy = true;
+  hlCycleSince = Date.now();
   try {
     const r = await runCycle({ dryRun });
     const acted = r.actions.filter((a) => a.action !== "WAIT" && a.action !== "SKIP");
