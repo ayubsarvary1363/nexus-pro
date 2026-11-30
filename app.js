@@ -33724,6 +33724,8 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       t.pnl = +pnl.toFixed(4);
       if (pnl < 0) {
         st.cooldown[t.coin.toUpperCase()] = Date.now();
+        st.recentLoss = st.recentLoss || {};
+        st.recentLoss[t.coin.toUpperCase()] = Date.now();
         actions.push({
           coin: t.coin,
           action: "CLOSED",
@@ -33830,16 +33832,10 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
   for (const r of scanData.rows || []) {
     const coin = r.coin.toUpperCase();
     if (openCoins.has(coin)) continue;
-    const reMin = reentryOf(st);
-    if (reMin > 0) {
-      const reAt = (st.recentExit || {})[coin] || 0;
-      const lastTrade = (st.trades || []).filter((x) => String(x.coin).toUpperCase() === coin && x.status === "closed" && x.closedAt).sort((a, b2) => b2.closedAt - a.closedAt)[0];
-      const closedAt = Math.max(reAt, lastTrade ? Number(lastTrade.closedAt) : 0);
-      if (closedAt && Date.now() - closedAt < reMin * 6e4) {
-        const left = Math.ceil((reMin * 6e4 - (Date.now() - closedAt)) / 6e4);
-        actions.push({ coin, action: "SKIP", reason: `\u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646 \u0648\u0631\u0648\u062F \u0645\u062C\u062F\u062F \xB7 ${left} \u062F\u0642\u06CC\u0642\u0647 \u0645\u0627\u0646\u062F\u0647` });
-        continue;
-      }
+    const rb = reentryBlocked(st, coin);
+    if (rb.blocked) {
+      actions.push({ coin, action: "SKIP", reason: `\u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646 \u0648\u0631\u0648\u062F \u0645\u062C\u062F\u062F (\u0628\u0639\u062F \u0627\u0632 \u0636\u0631\u0631) \xB7 ${rb.left} \u062F\u0642\u06CC\u0642\u0647 \u0645\u0627\u0646\u062F\u0647` });
+      continue;
     }
     const cd = (st.cooldown || {})[coin];
     if (cd && Date.now() - cd < CFG.cooldownMin * 6e4) {
@@ -34119,6 +34115,8 @@ async function closeMany(coins = null, { reason = "\u0628\u0633\u062A\u0646 \u06
       st.recentExit[coin] = Date.now();
       if (res.pnl < 0) {
         st.cooldown[coin] = Date.now();
+        st.recentLoss = st.recentLoss || {};
+        st.recentLoss[coin] = Date.now();
         res.locked = true;
       }
       const t = (st.trades || []).find((x) => x.status === "open" && String(x.coin).toUpperCase() === coin);
@@ -34306,6 +34304,22 @@ function reentryOf(stArg) {
   const s = stArg || load();
   const v = Number(s.reentryMin);
   return Number.isFinite(v) && v >= 0 ? Math.min(1440, Math.round(v)) : CFG.reentryMin;
+}
+function reentryBlocked(stArg, coin, nowMs = Date.now()) {
+  const st = stArg || {};
+  const reMin = reentryOf(st);
+  if (!(reMin > 0)) return { blocked: false, left: 0 };
+  const C = String(coin).toUpperCase();
+  const lastTrade = (st.trades || []).filter((x) => String(x.coin).toUpperCase() === C && x.status === "closed" && x.closedAt).sort((a, b2) => b2.closedAt - a.closedAt)[0];
+  const lastWasLoss = lastTrade ? Number(lastTrade.pnl || 0) < 0 : true;
+  if (!lastWasLoss) return { blocked: false, left: 0 };
+  const lossAt = Math.max(
+    Number((st.recentLoss || {})[C] || 0),
+    lastTrade ? Number(lastTrade.closedAt) : 0
+  );
+  if (!lossAt) return { blocked: false, left: 0 };
+  const left = Math.ceil((reMin * 6e4 - (nowMs - lossAt)) / 6e4);
+  return left > 0 ? { blocked: true, left } : { blocked: false, left: 0 };
 }
 async function setReentry(min) {
   const raw = Number(min);
