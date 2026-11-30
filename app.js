@@ -8988,7 +8988,8 @@ function classifyNews(item) {
   const coins = coinsIn(t);
   const inert = NEUTRALIZERS.some((re) => re.test(t));
   let impact = null;
-  if (SHOCK.some((re) => re.test(t))) impact = "shock";
+  const shockNegated = /\b(defy|defies|defied|despite|shrugs?|unfazed|accumulat\w*|recovers?|rebounds?)\b/i.test(t);
+  if (!shockNegated && SHOCK.some((re) => re.test(t))) impact = "shock";
   else if (!inert && NEGATIVE.some((re) => re.test(t))) impact = "negative";
   else if (POSITIVE.some((re) => re.test(t))) impact = "positive";
   return { ...item, coins, impact, inert };
@@ -33849,6 +33850,21 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       news = null;
     }
   }
+  let shockInfo = null;
+  if (news && news.globalShock) {
+    let btc4h = null;
+    try {
+      const cc = await getCandles("BTC", "1h", 8) || [];
+      if (cc.length >= 5) {
+        const a = cc[0].close, b2 = cc[cc.length - 1].close;
+        btc4h = (b2 - a) / a * 100;
+      }
+    } catch {
+    }
+    const confirmed = btc4h === null ? true : btc4h <= -2.5;
+    shockInfo = { confirmed, btc4h };
+    if (!confirmed) news = { ...news, globalShock: null, shockRejected: { ...news.globalShock, btc4h } };
+  }
   const candidates = [];
   for (const r of scanData.rows || []) {
     const coin = r.coin.toUpperCase();
@@ -33868,7 +33884,8 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
     const nearSignal = r.score >= CFG.minScore && r.trendUp === true || flexLongSig || CFG.allowShort && r.score <= -CFG.shortScore && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax;
     if (nearSignal && news && news.globalShock) {
       const h = news.globalShock.headlines[0];
-      actions.push({ coin, action: "SKIP", reason: `\u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631 \xB7 ${String(h?.title || "").slice(0, 70)}` });
+      const btc = shockInfo && shockInfo.btc4h !== null ? ` \xB7 BTC \u06F4\u0633 ${shockInfo.btc4h.toFixed(1)}\u066A` : "";
+      actions.push({ coin, action: "SKIP", reason: `\u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631${btc} \xB7 ${String(h?.title || "").slice(0, 60)}` });
       continue;
     }
     if (nearSignal && news && news.blocked && news.blocked[coin]) {
