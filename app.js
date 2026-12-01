@@ -33255,22 +33255,42 @@ var HL_UNIVERSE = [
   "CRV"
 ];
 var metaCache = null;
-async function info(body, net = API, attempt = 0) {
-  const r = await fetch(net + "/info", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(2e4)
-  });
-  if (r.status === 429 || r.status >= 500) {
-    if (attempt < 4) {
-      await new Promise((s) => setTimeout(s, 400 * Math.pow(2, attempt) + Math.random() * 250));
-      return info(body, net, attempt + 1);
-    }
-    throw new Error("HL info " + r.status);
+var MAX_CONCURRENT = Number(process.env.HL_MAX_CONCURRENT || 6);
+var inFlight = 0;
+var waiters = [];
+async function withSlot(fn) {
+  if (inFlight >= MAX_CONCURRENT) await new Promise((r) => waiters.push(r));
+  inFlight++;
+  try {
+    return await fn();
+  } finally {
+    inFlight--;
+    const next = waiters.shift();
+    if (next) next();
   }
-  if (!r.ok) throw new Error("HL info " + r.status);
-  return r.json();
+}
+async function info(body, net = API) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await withSlot(
+      () => fetch(net + "/info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(2e4)
+      })
+    );
+    if (r.status === 429 || r.status >= 500) {
+      const retryAfter = Number(r.headers.get("retry-after")) * 1e3;
+      if (attempt < 6) {
+        const wait2 = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : Math.min(15e3, 700 * Math.pow(2, attempt)) + Math.random() * 400;
+        await new Promise((s2) => setTimeout(s2, wait2));
+        continue;
+      }
+      throw new Error("HL info " + r.status);
+    }
+    if (!r.ok) throw new Error("HL info " + r.status);
+    return r.json();
+  }
 }
 async function getMeta() {
   if (metaCache && Date.now() - metaCache.at < 6e5) return metaCache.data;
@@ -33611,6 +33631,7 @@ var smaLast = (arr, p) => {
   return sl.reduce((a, b2) => a + b2, 0) / p;
 };
 async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
+  const flexOnScan = flexLongOf(load());
   const out = [];
   const errors = [];
   const mids = await getMids().catch(() => ({}));
@@ -33639,9 +33660,14 @@ async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
             return v;
           })();
           const price = closed[closed.length - 1].close;
+          const rsiNow = a?.summary?.rsi14 ?? 100;
+          const mightShort = score <= -CFG.shortScore && price < ma50 && rsiNow < CFG.rsiMax;
+          const mightLong = score >= CFG.minScore && price > ma50 || flexOnScan && score >= CFG.flexLongScore;
+          const mightSignal = mightShort || mightLong;
           let h4up = false;
           let h4AboveE20 = false;
           try {
+            if (!mightSignal) throw new Error("skip4h");
             const h4 = await getCandles(sym, "4h", 60) || [];
             const closed4 = h4.slice(0, -1);
             if (closed4.length >= 4) {
