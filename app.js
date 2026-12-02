@@ -33540,7 +33540,9 @@ var CFG = {
   slPct: Number(process.env.HL_SL_PCT || 5),
   tpPct: Number(process.env.HL_TP_PCT || 8),
   maxPositions: Number(process.env.HL_MAX_POSITIONS || 4),
-  maxHoldBars: Number(process.env.HL_MAX_HOLD_BARS || 48),
+  // بک‌تست ۲۰۸ روزه: نگهداری ۷۲ ساعت در برابر ۴۸ ساعت → PF ۱٫۳۵ → ۱٫۴۸ · بازده +۲۴٪ → +۲۹٪
+  // و در هر دو نیمهٔ بازه مثبت (۱٫۵۴ / ۱٫۴۲). (تأیید کاربر: ۲ دسامبر)
+  maxHoldBars: Number(process.env.HL_MAX_HOLD_BARS || 72),
   marginCapPct: Number(process.env.HL_MARGIN_CAP_PCT || 95),
   // حداکثر درصد سرمایه در مارجین
   // بعد از بسته شدن یک معامله، تا این مدت دوباره وارد همان سکه نشو (ثانیه‌ای که استاپ خورد و ۱۱ دقیقه بعد دوباره وارد شد)
@@ -33567,6 +33569,10 @@ var CFG = {
   flexLongScore: Number(process.env.HL_FLEX_LONG_SCORE || 0),
   // استاپ/هدف نوسان‌محور: ۱٫۵ برابر ATR روزانه برای حد ضرر و ۲٫۵ برابر برای حد سود
   // (بک‌تست ۲۰۸ روزه: PF ۱٫۰۸ → ۱٫۲۵ · افت ۱۶٪ → ۱۳٪ · هر دو نیمه مثبت)
+  // فیلتر رژیم بازار: فقط هم‌جهت با روند BTC (بک‌تست ۲۰۸ روزه: PF ۱٫۱۲ → ۱٫۳۳ · افت ۱۸٪ → ۱۳٪)
+  regime: String(process.env.HL_REGIME || "1") !== "0",
+  // حد ضرر متحرک: بعد از ۱×ATR سود استاپ به سربه‌سر، سپس شناور (PF ۱٫۳۵ · افت ۱۱٪)
+  trail: String(process.env.HL_TRAIL || "1") !== "0",
   atrStops: String(process.env.HL_ATR_STOPS || "1") !== "0",
   atrSlMult: Number(process.env.HL_ATR_SL_MULT || 1.5),
   atrTpMult: Number(process.env.HL_ATR_TP_MULT || 2.5),
@@ -33607,6 +33613,12 @@ function load() {
   if (g.minAdx !== void 0) s.minAdx = g.minAdx;
   if (g.atrStops !== void 0) s.atrStops = g.atrStops;
   else if (s.atrStops === void 0) s.atrStops = CFG.atrStops;
+  if (g.maxHoldBars !== void 0) s.maxHoldBars = g.maxHoldBars;
+  else if (s.maxHoldBars === void 0) s.maxHoldBars = CFG.maxHoldBars;
+  if (g.regime !== void 0) s.regime = g.regime;
+  else if (s.regime === void 0) s.regime = CFG.regime;
+  if (g.trail !== void 0) s.trail = g.trail;
+  else if (s.trail === void 0) s.trail = CFG.trail;
   if (g.longFlex !== void 0) s.longFlex = g.longFlex;
   else if (s.longFlex === void 0) s.longFlex = CFG.flexLong;
   if (g.reentryMin !== void 0) s.reentryMin = g.reentryMin;
@@ -33809,6 +33821,11 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
     }
   }
   if (!dryRun && positions.length) {
+    const midsNow = await getMids().catch(() => ({}));
+    const priceOf = (c) => {
+      const k = Object.keys(midsNow).find((x) => x.toUpperCase() === String(c).toUpperCase());
+      return k ? Number(midsNow[k]) : null;
+    };
     for (const p of positions) {
       const tOpen = (st.trades || []).find((x) => x.status === "open" && String(x.coin).toUpperCase() === String(p.coin).toUpperCase());
       let repSl = tOpen?.slPct;
@@ -33821,6 +33838,34 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
           repSl = stp.slPct;
           repTp = stp.tpPct;
         } catch {
+        }
+      }
+      if (trailOf(st) && Number(repSl) > 0) {
+        const atrPct = Number(tOpen?.atrPct || 0);
+        const px = priceOf(p.coin);
+        const entry = Number(p.entry);
+        if (atrPct > 0 && px > 0 && entry > 0) {
+          const t2 = st.trades.find((x) => x.status === "open" && String(x.coin).toUpperCase() === String(p.coin).toUpperCase());
+          if (t2) {
+            const isShort = p.size < 0;
+            const atrAbs = entry * atrPct / 100;
+            t2.bestPx = isShort ? Math.min(Number(t2.bestPx || px), px) : Math.max(Number(t2.bestPx || px), px);
+            const bestFavor = isShort ? entry - t2.bestPx : t2.bestPx - entry;
+            let wantSl = null;
+            if (bestFavor >= 2 * atrAbs) wantSl = isShort ? t2.bestPx + atrAbs : t2.bestPx - atrAbs;
+            else if (bestFavor >= 1 * atrAbs) wantSl = entry;
+            if (wantSl && wantSl > 0) {
+              const candPct = Math.abs(wantSl / entry - 1) * 100;
+              if (candPct > 0.5 && candPct <= Number(repSl) - 2.5) {
+                actions.push({
+                  coin: p.coin,
+                  action: "TRAIL",
+                  reason: `\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9: ${Number(repSl).toFixed(1)}\u066A \u2192 ${candPct.toFixed(1)}\u066A (\u0633\u0648\u062F ${(bestFavor / entry * 100).toFixed(1)}\u066A)`
+                });
+                repSl = candPct;
+              }
+            }
+          }
         }
       }
       const r = await protectPosition({
@@ -33845,7 +33890,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
     const t = st.trades.find((x) => x.status === "open" && x.coin.toUpperCase() === p.coin.toUpperCase());
     if (!t) continue;
     const heldBars = (Date.now() - t.openedAt) / 36e5;
-    if (heldBars > CFG.maxHoldBars) {
+    if (heldBars > maxHoldOf(st)) {
       try {
         if (!dryRun) {
           const oo = await openOrders(p.coin);
@@ -33854,7 +33899,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
         }
         t.status = "closed";
         t.closedAt = Date.now();
-        actions.push({ coin: p.coin, action: "EXIT", reason: `\u0627\u062A\u0645\u0627\u0645 ${CFG.maxHoldBars} \u0633\u0627\u0639\u062A`, dryRun });
+        actions.push({ coin: p.coin, action: "EXIT", reason: `\u0627\u062A\u0645\u0627\u0645 ${maxHoldOf(st)} \u0633\u0627\u0639\u062A`, dryRun });
       } catch (e) {
         errors.push(`${p.coin} \u062E\u0631\u0648\u062C \u0632\u0645\u0627\u0646\u06CC: ${e.message}`);
       }
@@ -33940,6 +33985,24 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       candidates.push({ ...r, side: "long", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0631\u0648\u0646\u062F \u06F4\u0633\u0627\u0639\u062A\u0647 \u0628\u0627\u0644\u0627\u06CC EMA20` });
     } else if (CFG.allowShort && r.score <= -CFG.shortScore && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax && !(block4hOf(st) && r.h4up)) {
       candidates.push({ ...r, side: "short", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0632\u06CC\u0631 MA50 \xB7 RSI ${r.rsi?.toFixed(0)}` });
+    }
+  }
+  if (regimeOf(st)) {
+    const btcRow = (scanData.rows || []).find((r) => String(r.coin).toUpperCase() === "BTC");
+    const btcBull = btcRow ? btcRow.trendUp : null;
+    if (btcBull !== null && btcBull !== void 0) {
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const c = candidates[i];
+        const ok = c.side === "long" ? btcBull === true : btcBull === false;
+        if (!ok) {
+          actions.push({
+            coin: c.coin,
+            action: "SKIP",
+            reason: c.side === "long" ? "\u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 \u0646\u0632\u0648\u0644\u06CC (BTC \u0632\u06CC\u0631 MA50) \xB7 \u062E\u0631\u06CC\u062F \u0646\u06AF\u06CC\u0631" : "\u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 \u0635\u0639\u0648\u062F\u06CC (BTC \u0628\u0627\u0644\u0627\u06CC MA50) \xB7 \u0634\u0648\u0631\u062A \u0646\u06AF\u06CC\u0631"
+          });
+          candidates.splice(i, 1);
+        }
+      }
     }
   }
   candidates.sort((a, b2) => (b2.side === "short" ? Math.abs(b2.score) : b2.score) - (a.side === "short" ? Math.abs(a.score) : a.score));
@@ -34243,7 +34306,7 @@ async function setGuard(patch = {}) {
   save(st);
   return guard;
 }
-async function checkPnlGuard() {
+async function checkPnlGuard({ dryRun = false } = {}) {
   const st = load();
   const g = guardOf(st);
   if (!g.enabled) return { skipped: "guard-off" };
@@ -34259,6 +34322,7 @@ async function checkPnlGuard() {
     return { skipped: "under-limit", upnl, lossLimit, profitLimit, guard: g };
   }
   const label = side === "profit" ? `\u06AF\u0627\u0631\u062F \u0633\u0648\u062F ${g.profitPct}\u066A \xB7 +$${upnl.toFixed(2)}` : `\u06AF\u0627\u0631\u062F \u0632\u06CC\u0627\u0646 ${g.pct}\u066A \xB7 \u2212$${Math.abs(upnl).toFixed(2)}`;
+  if (dryRun) return { triggered: true, dryRun: true, side, upnl, lossLimit, profitLimit, closed: [], guard: g };
   const r = await closeAllPositions({ reason: label });
   return { triggered: true, side, upnl, lossLimit, profitLimit, guard: g, closed: r.closed };
 }
@@ -34288,7 +34352,7 @@ async function setEquityTarget(patch = {}) {
   saveSettings(p);
   return equityTargetOf();
 }
-async function checkEquityTarget() {
+async function checkEquityTarget({ dryRun = false } = {}) {
   const t = equityTargetOf();
   if (!t.enabled || !t.usd) return { skipped: "target-off", target: t };
   if (t.lastHitAt && Date.now() - t.lastHitAt < 25e3) return { skipped: "cooldown", target: t };
@@ -34296,6 +34360,7 @@ async function checkEquityTarget() {
   const total = Number(acc.equity !== void 0 ? acc.equity : Math.max(Number(acc.perpsValue || 0), Number(acc.spotUsdc || 0)));
   const snap = { total, perps: Number(acc.perpsValue || 0), spot: Number(acc.spotUsdc || 0), hold: Number(acc.spotHold || 0), target: t };
   if (total < t.usd) return { skipped: "under-target", ...snap };
+  if (dryRun) return { triggered: true, dryRun: true, ...snap, closed: [] };
   const r = await closeAllPositions({ reason: `\u0647\u062F\u0641 \u0645\u0648\u062C\u0648\u062F\u06CC $${t.usd}` });
   const next = Math.max(t.usd + t.step, Math.round(total * 1.005 * 100) / 100);
   saveSettings({
@@ -34345,6 +34410,34 @@ function stopsFor(row, stArg) {
   const slPct = Math.min(CFG.atrSlMax, Math.max(CFG.atrSlMin, atr * CFG.atrSlMult));
   const tpPct = Math.min(CFG.atrTpMax, Math.max(CFG.atrTpMin, atr * CFG.atrTpMult));
   return { slPct: +slPct.toFixed(2), tpPct: +tpPct.toFixed(2), atr: +atr.toFixed(2) };
+}
+function maxHoldOf(stArg) {
+  const s = stArg || load();
+  const v = Number(s.maxHoldBars);
+  return Number.isFinite(v) && v >= 6 ? Math.min(240, Math.round(v)) : CFG.maxHoldBars;
+}
+async function setMaxHold(hours) {
+  const v = Math.max(6, Math.min(240, Math.round(Number(hours) || CFG.maxHoldBars)));
+  saveSettings({ maxHoldBars: v });
+  return { maxHoldBars: v };
+}
+function regimeOf(stArg) {
+  const s = stArg || load();
+  return s.regime !== false;
+}
+async function setRegime(enabled) {
+  const v = Boolean(enabled);
+  saveSettings({ regime: v });
+  return { regime: v };
+}
+function trailOf(stArg) {
+  const s = stArg || load();
+  return s.trail !== false;
+}
+async function setTrail(enabled) {
+  const v = Boolean(enabled);
+  saveSettings({ trail: v });
+  return { trail: v };
 }
 async function setAtrStops(enabled) {
   const v = enabled === void 0 ? true : Boolean(enabled);
@@ -34516,6 +34609,9 @@ async function publicState() {
     short4h: block4hOf(st),
     longFlex: flexLongOf(st),
     atrStops: atrStopsOf(st),
+    regime: regimeOf(st),
+    maxHoldBars: maxHoldOf(st),
+    trail: trailOf(st),
     reentryMin: reentryOf(st),
     target: { ...equityTargetOf(st), total: Number((Math.max(perpsValue, spotUsdc) || acc2realTotal).toFixed(2)), perps: perpsValue, spot: spotUsdc, hold: spotHold },
     openTrades: (st.trades || []).filter((t) => t.status === "open").length
@@ -34593,6 +34689,9 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u062E\u0631\u06CC\u062F \u062F\u0631 \u0631\u0648\u0646\u062F \u06A9\u0648\u062A\u0627\u0647\u200C\u0645\u062F\u062A <span style="font-size:11px;color:#68788f">(\u06F4\u0633\u0627\u0639\u062A\u0647 \u0628\u0627\u0644\u0627\u06CC EMA20 \xB7 \u0628\u062F\u0648\u0646 \u0646\u06CC\u0627\u0632 \u0628\u0647 MA50)</span></span><span class="v"><button onclick="toggleLongFlex()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.longFlex!==false?"#12301f":"#1a2334")+';color:'+(d.longFlex!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.longFlex!==false?"#1f6b4a":"#243349")+'">'+(d.longFlex!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0627\u0633\u062A\u0627\u067E \u0646\u0648\u0633\u0627\u0646\u200C\u0645\u062D\u0648\u0631 <span style="font-size:11px;color:#68788f">(\u06F1\u066B\u06F5\xD7ATR \xB7 \u0647\u062F\u0641 \u06F2\u066B\u06F5\xD7ATR)</span></span><span class="v"><button onclick="toggleAtrStops()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.atrStops!==false?"#12301f":"#1a2334")+';color:'+(d.atrStops!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.atrStops!==false?"#1f6b4a":"#243349")+'">'+(d.atrStops!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0631\u06CC\u0633\u062A \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 <span style="font-size:11px;color:#68788f">(\u0622\u0632\u0627\u062F \u06A9\u0631\u062F\u0646 \u0641\u0648\u0631\u06CC \u0647\u0645\u0647\u0654 \u0633\u06A9\u0647\u200C\u0647\u0627)</span></span><span class="v"><button onclick="clearCD()" style="padding:7px 13px;border-radius:9px;border:1px solid #2a3a52;background:#16202e;color:#e8eef7;font-size:13px;font-family:inherit">\u0631\u06CC\u0633\u062A \u06A9\u0646</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 <span style="font-size:11px;color:#68788f">(\u0641\u0642\u0637 \u0647\u0645\u200C\u062C\u0647\u062A \u0628\u0627 BTC)</span></span><span class="v"><button onclick="toggleRegime()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.regime!==false?"#12301f":"#1a2334")+';color:'+(d.regime!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.regime!==false?"#1f6b4a":"#243349")+'">'+(d.regime!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 <span style="font-size:11px;color:#68788f">(\u0633\u0631\u0628\u0647\u200C\u0633\u0631 \u0628\u0639\u062F \u0627\u0632 \u06F1\xD7ATR)</span></span><span class="v"><button onclick="toggleTrail()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.trail!==false?"#12301f":"#1a2334")+';color:'+(d.trail!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.trail!==false?"#1f6b4a":"#243349")+'">'+(d.trail!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC <span style="font-size:11px;color:#68788f">(\u0633\u0627\u0639\u062A \u2014 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u06F7\u06F2)</span></span><span class="v"><button onclick="cycleMaxHold()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+(d.maxHoldBars||72)+" \u0633\u0627\u0639\u062A"+'</button></span></div>';`,
   // ── کارت خبر ──
   `var nw=d.news||{};h+='<div class="c"><div class="t">\u0627\u062E\u0628\u0627\u0631 \u0645\u0639\u062A\u0628\u0631 '+((nw.enabled)?"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u0631\u0648\u0634\u0646":"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u062E\u0627\u0645\u0648\u0634")+'</div>';`,
   `if(nw.globalShock){h+='<div style="color:#f0596b;font-size:12.5px;line-height:1.7;padding:2px 0">\u26A0 \u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631: '+escStr(nw.globalShock)+'</div>';}`,
@@ -34636,7 +34735,7 @@ var HL_PAGE = [
   `h+='<div class="c"><div class="t">\u0622\u062E\u0631\u06CC\u0646 \u0627\u0642\u062F\u0627\u0645\u200C\u0647\u0627</div><div class="log">';`,
   'for(const a of d.recent)h+=a.coin+" \xB7 "+a.action+" \xB7 "+(a.reason||"")+"<br>";',
   'h+="</div></div>";}',
-  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__atr=(d.atrStops!==false);",
+  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
   'async function tick(){try{const r=await fetch("/api/hl/public/state");render(await r.json())}catch(e){}}',
@@ -34675,6 +34774,9 @@ var HL_PAGE = [
   'fetch("/api/hl/public/news",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!n.enabled})})',
   '.then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0641\u06CC\u0644\u062A\u0631 \u062E\u0628\u0631\u06CC "+(x.news.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.news.enabled?"#34d399":"#f0596b");setTimeout(tick,500)}else{msg("\u062E\u0637\u0627","#f0596b")}})',
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
+  `function toggleRegime(){var n=!(window.__rg!==false);fetch("/api/hl/public/regime",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__rg=x.regime;msg("\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 "+(x.regime?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.regime?"#34d399":"#f0596b");setTimeout(tick,500)}})}',`,
+  `function toggleTrail(){var n=!(window.__tr!==false);fetch("/api/hl/public/trail",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__tr=x.trail;msg("\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 "+(x.trail?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.trail?"#34d399":"#f0596b");setTimeout(tick,500)}})}',`,
+  `function cycleMaxHold(){var o=[48,72,120],c=window.__mh||72,n=o[(o.indexOf(c)+1)%o.length];fetch("/api/hl/public/maxhold",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hours:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__mh=x.maxHoldBars;msg("\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC "+x.maxHoldBars+" \u0633\u0627\u0639\u062A \u0634\u062F","#34d399");setTimeout(tick,500)}})}',`,
   'function clearCD(){if(!confirm("\u0647\u0645\u0647\u0654 \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 \u0631\u06CC\u0633\u062A \u0634\u0648\u0646\u062F\u061F"))return;fetch("/api/hl/public/clearcd",{method:"POST"}).then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0631\u06CC\u0633\u062A \u0634\u062F \xB7 "+x.cleared+" \u0645\u0648\u0631\u062F \u0622\u0632\u0627\u062F \u0634\u062F","#34d399");setTimeout(tick,600)}else{msg("\u062E\u0637\u0627","#f0596b")}}).catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function toggleShort4h(){var n=!(window.__s4!==false);",
   'fetch("/api/hl/public/short4h",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})})',
@@ -36036,6 +36138,9 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/longflex") return true;
   if (url.pathname === "/api/hl/public/atrstops") return true;
   if (url.pathname === "/api/hl/public/clearcd") return true;
+  if (url.pathname === "/api/hl/public/regime") return true;
+  if (url.pathname === "/api/hl/public/trail") return true;
+  if (url.pathname === "/api/hl/public/maxhold") return true;
   if (url.pathname === "/api/hl/public/news") return true;
   if (!url.pathname.startsWith("/api/")) return true;
   const header = req.headers["x-app-password"];
@@ -36177,6 +36282,21 @@ var server = http2.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/hl/public/longflex") {
       const body = await readJsonBody(req);
       const r = await setLongFlex(body?.enabled);
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/maxhold") {
+      const body = await readJsonBody(req);
+      const r = await setMaxHold(body?.hours);
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/regime") {
+      const body = await readJsonBody(req);
+      const r = await setRegime(body?.enabled);
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/trail") {
+      const body = await readJsonBody(req);
+      const r = await setTrail(body?.enabled);
       return sendJson(res, 200, { ok: true, ...r });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/clearcd") {
@@ -36668,7 +36788,7 @@ if (process.env.HL_AGENT_KEY) {
     if (guardBusy) return;
     guardBusy = true;
     try {
-      const r = await checkPnlGuard();
+      const r = await checkPnlGuard({ dryRun: !hlConfig().liveConfirm });
       if (r.triggered) {
         const ok = (r.closed || []).filter((c) => c.ok).length;
         const lim = r.side === "profit" ? r.profitLimit : r.lossLimit;
@@ -36730,7 +36850,7 @@ if (process.env.HL_AGENT_KEY) {
     if (tgBusy) return;
     tgBusy = true;
     try {
-      const r = await checkEquityTarget();
+      const r = await checkEquityTarget({ dryRun: !hlConfig().liveConfirm });
       if (r.triggered) {
         const okT = (r.closed || []).filter((c) => c.ok).length;
         console.log(
