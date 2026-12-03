@@ -33536,9 +33536,15 @@ var CFG = {
   tf: process.env.HL_TF || "1d",
   // بک‌تست ۷ ماهه: فقط 1d لبهٔ مثبت داشت
   notionalUsd: Number(process.env.HL_MAX_NOTIONAL_USD || 10),
+  // اندازهٔ پویا: بودجهٔ کل (موجودی × سقف مارجین × اهرم) بین تعداد پوزیشن‌ها تقسیم می‌شود
+  // تا کل موجودی در معاملات به کار برود و هر سفارش هم از حداقل $۱۰ صرافی کمتر نشود.
+  dynSize: String(process.env.HL_DYN_SIZE || "1") !== "0",
+  minNotionalUsd: Number(process.env.HL_MIN_NOTIONAL_USD || 10),
+  sizingMaxUsd: Number(process.env.HL_SIZING_MAX_USD || 60),
   leverage: Number(process.env.HL_LEVERAGE || 5),
   slPct: Number(process.env.HL_SL_PCT || 5),
-  tpPct: Number(process.env.HL_TP_PCT || 8),
+  tpPct: Number(process.env.HL_TP_PCT || 12),
+  // فقط وقتی استاپ ATR خاموش باشد؛ جفت بک‌تست‌شدهٔ ۵/۱۲
   maxPositions: Number(process.env.HL_MAX_POSITIONS || 4),
   // بک‌تست ۲۰۸ روزه: نگهداری ۷۲ ساعت در برابر ۴۸ ساعت → PF ۱٫۳۵ → ۱٫۴۸ · بازده +۲۴٪ → +۲۹٪
   // و در هر دو نیمهٔ بازه مثبت (۱٫۵۴ / ۱٫۴۲). (تأیید کاربر: ۲ دسامبر)
@@ -33613,6 +33619,8 @@ function load() {
   if (g.minAdx !== void 0) s.minAdx = g.minAdx;
   if (g.atrStops !== void 0) s.atrStops = g.atrStops;
   else if (s.atrStops === void 0) s.atrStops = CFG.atrStops;
+  if (g.dynSize !== void 0) s.dynSize = g.dynSize;
+  else if (s.dynSize === void 0) s.dynSize = CFG.dynSize;
   if (g.maxHoldBars !== void 0) s.maxHoldBars = g.maxHoldBars;
   else if (s.maxHoldBars === void 0) s.maxHoldBars = CFG.maxHoldBars;
   if (g.regime !== void 0) s.regime = g.regime;
@@ -34006,16 +34014,17 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
     }
   }
   candidates.sort((a, b2) => (b2.side === "short" ? Math.abs(b2.score) : b2.score) - (a.side === "short" ? Math.abs(a.score) : a.score));
+  const sz = sizingFor(equity, maxPosOf(st), st);
   for (const c of candidates) {
     const openCount = positions.length + actions.filter((a) => a.action === "OPEN" || a.action === "OPEN(dry)").length;
-    if (openCount >= maxPosOf()) {
-      actions.push({ coin: c.coin, action: "SKIP", reason: `\u0633\u0642\u0641 ${maxPosOf()} \u067E\u0648\u0632\u06CC\u0634\u0646 \u067E\u0631 \u0627\u0633\u062A` });
+    if (openCount >= sz.nEff) {
+      actions.push({ coin: c.coin, action: "SKIP", reason: `\u0633\u0642\u0641 ${sz.nEff} \u067E\u0648\u0632\u06CC\u0634\u0646 (\u0628\u0648\u062F\u062C\u0647\u0654 $${sz.budget}) \u067E\u0631 \u0627\u0633\u062A` });
       continue;
     }
     const { universe: uni } = await getMeta();
     const uinfo = uni.find((x) => x.name.toUpperCase() === c.coin.toUpperCase());
     const levUse = Math.min(CFG.leverage, uinfo?.maxLeverage || CFG.leverage);
-    const marginNeeded = CFG.notionalUsd / levUse;
+    const marginNeeded = sz.notional / levUse;
     const capUsd = equity * CFG.marginCapPct / 100;
     if (usedMargin + marginNeeded > capUsd + 1e-9) {
       actions.push({
@@ -34033,7 +34042,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       });
       continue;
     }
-    const targetNotional = CFG.notionalUsd * 1.1;
+    const targetNotional = sz.notional * 1.1;
     const size = targetNotional / c.price;
     const isShort = c.side === "short";
     const stops = stopsFor(c, st);
@@ -34043,7 +34052,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       score: c.score,
       entry: c.price,
       size,
-      notional: CFG.notionalUsd,
+      notional: sz.notional,
       leverage: levUse,
       slPct: stops.slPct,
       tpPct: stops.tpPct,
@@ -34411,6 +34420,31 @@ function stopsFor(row, stArg) {
   const tpPct = Math.min(CFG.atrTpMax, Math.max(CFG.atrTpMin, atr * CFG.atrTpMult));
   return { slPct: +slPct.toFixed(2), tpPct: +tpPct.toFixed(2), atr: +atr.toFixed(2) };
 }
+function dynSizeOf(stArg) {
+  const s = stArg || load();
+  return s.dynSize !== false;
+}
+async function setDynSize(enabled) {
+  const v = Boolean(enabled);
+  saveSettings({ dynSize: v });
+  return { dynSize: v };
+}
+function sizingFor(equity, maxPos, stArg) {
+  const st = stArg || load();
+  const lev = Math.max(1, Number(CFG.leverage) || 5);
+  const capPct = Math.max(1, Math.min(100, Number(CFG.marginCapPct) || 95));
+  const budget = Math.max(0, (Number(equity) || 0) * (capPct / 100) * lev);
+  const minN = Math.max(1, Number(CFG.minNotionalUsd) || 10);
+  const maxN = Math.max(minN, Number(CFG.sizingMaxUsd) || 60);
+  const hardMax = Math.max(1, Number(maxPos) || 1);
+  if (!dynSizeOf(st)) {
+    const n2 = Math.max(1, Math.min(hardMax, Math.floor(budget / Math.max(1, CFG.notionalUsd))));
+    return { dyn: false, budget: +budget.toFixed(2), nEff: n2, notional: Number(CFG.notionalUsd), lev, capPct };
+  }
+  const nEff = Math.max(1, Math.min(hardMax, Math.floor(budget / minN)));
+  const notional = Math.min(maxN, budget / nEff);
+  return { dyn: true, budget: +budget.toFixed(2), nEff, notional: +notional.toFixed(2), lev, capPct };
+}
 function maxHoldOf(stArg) {
   const s = stArg || load();
   const v = Number(s.maxHoldBars);
@@ -34611,6 +34645,14 @@ async function publicState() {
     atrStops: atrStopsOf(st),
     regime: regimeOf(st),
     maxHoldBars: maxHoldOf(st),
+    sizing: (() => {
+      try {
+        return sizingFor(Number(equity || 0), maxPosOf(st), st);
+      } catch {
+        return null;
+      }
+    })(),
+    dynSize: dynSizeOf(st),
     trail: trailOf(st),
     reentryMin: reentryOf(st),
     target: { ...equityTargetOf(st), total: Number((Math.max(perpsValue, spotUsdc) || acc2realTotal).toFixed(2)), perps: perpsValue, spot: spotUsdc, hold: spotHold },
@@ -34692,6 +34734,8 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 <span style="font-size:11px;color:#68788f">(\u0641\u0642\u0637 \u0647\u0645\u200C\u062C\u0647\u062A \u0628\u0627 BTC)</span></span><span class="v"><button onclick="toggleRegime()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.regime!==false?"#12301f":"#1a2334")+';color:'+(d.regime!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.regime!==false?"#1f6b4a":"#243349")+'">'+(d.regime!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 <span style="font-size:11px;color:#68788f">(\u0633\u0631\u0628\u0647\u200C\u0633\u0631 \u0628\u0639\u062F \u0627\u0632 \u06F1\xD7ATR)</span></span><span class="v"><button onclick="toggleTrail()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.trail!==false?"#12301f":"#1a2334")+';color:'+(d.trail!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.trail!==false?"#1f6b4a":"#243349")+'">'+(d.trail!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC <span style="font-size:11px;color:#68788f">(\u0633\u0627\u0639\u062A \u2014 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u06F7\u06F2)</span></span><span class="v"><button onclick="cycleMaxHold()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+(d.maxHoldBars||72)+" \u0633\u0627\u0639\u062A"+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0627\u0646\u062F\u0627\u0632\u0647\u0654 \u067E\u0648\u06CC\u0627 <span style="font-size:11px;color:#68788f">(\u0628\u0648\u062F\u062C\u0647 \u0628\u06CC\u0646 \u067E\u0648\u0632\u06CC\u0634\u0646\u200C\u0647\u0627 \u062A\u0642\u0633\u06CC\u0645 \u0634\u0648\u062F)</span></span><span class="v"><button onclick="toggleDynSize()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.dynSize!==false?"#12301f":"#1a2334")+';color:'+(d.dynSize!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.dynSize!==false?"#1f6b4a":"#243349")+'">'+(d.dynSize!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0645\u0628\u0644\u063A \u0647\u0631 \u0645\u0639\u0627\u0645\u0644\u0647 <span style="font-size:11px;color:#68788f">(\u0645\u062D\u0627\u0633\u0628\u0647\u200C\u0634\u062F\u0647 \u0627\u0632 \u0645\u0648\u062C\u0648\u062F\u06CC)</span></span><span class="v"><button onclick="void 0" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+"$"+(d.sizing&&d.sizing.notional||0)+" \xD7 "+(d.sizing&&d.sizing.nEff||0)+" \u067E\u0648\u0632\u06CC\u0634\u0646"+'</button></span></div>';`,
   // ── کارت خبر ──
   `var nw=d.news||{};h+='<div class="c"><div class="t">\u0627\u062E\u0628\u0627\u0631 \u0645\u0639\u062A\u0628\u0631 '+((nw.enabled)?"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u0631\u0648\u0634\u0646":"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u062E\u0627\u0645\u0648\u0634")+'</div>';`,
   `if(nw.globalShock){h+='<div style="color:#f0596b;font-size:12.5px;line-height:1.7;padding:2px 0">\u26A0 \u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631: '+escStr(nw.globalShock)+'</div>';}`,
@@ -34735,7 +34779,7 @@ var HL_PAGE = [
   `h+='<div class="c"><div class="t">\u0622\u062E\u0631\u06CC\u0646 \u0627\u0642\u062F\u0627\u0645\u200C\u0647\u0627</div><div class="log">';`,
   'for(const a of d.recent)h+=a.coin+" \xB7 "+a.action+" \xB7 "+(a.reason||"")+"<br>";',
   'h+="</div></div>";}',
-  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
+  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
   'async function tick(){try{const r=await fetch("/api/hl/public/state");render(await r.json())}catch(e){}}',
@@ -34777,6 +34821,7 @@ var HL_PAGE = [
   'function toggleRegime(){var n=!(window.__rg!==false);fetch("/api/hl/public/regime",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__rg=x.regime;msg("\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 "+(x.regime?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.regime?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleTrail(){var n=!(window.__tr!==false);fetch("/api/hl/public/trail",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__tr=x.trail;msg("\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 "+(x.trail?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.trail?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function cycleMaxHold(){var o=[48,72,120],c=window.__mh||72,n=o[(o.indexOf(c)+1)%o.length];fetch("/api/hl/public/maxhold",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hours:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__mh=x.maxHoldBars;msg("\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC "+x.maxHoldBars+" \u0633\u0627\u0639\u062A \u0634\u062F","#34d399");setTimeout(tick,500)}})}',
+  'function toggleDynSize(){var n=!(window.__dz!==false);fetch("/api/hl/public/dynsize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__dz=x.dynSize;msg("\u0627\u0646\u062F\u0627\u0632\u0647\u0654 \u067E\u0648\u06CC\u0627 "+(x.dynSize?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.dynSize?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function clearCD(){if(!confirm("\u0647\u0645\u0647\u0654 \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 \u0631\u06CC\u0633\u062A \u0634\u0648\u0646\u062F\u061F"))return;fetch("/api/hl/public/clearcd",{method:"POST"}).then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0631\u06CC\u0633\u062A \u0634\u062F \xB7 "+x.cleared+" \u0645\u0648\u0631\u062F \u0622\u0632\u0627\u062F \u0634\u062F","#34d399");setTimeout(tick,600)}else{msg("\u062E\u0637\u0627","#f0596b")}}).catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function toggleShort4h(){var n=!(window.__s4!==false);",
   'fetch("/api/hl/public/short4h",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})})',
@@ -36141,6 +36186,7 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/regime") return true;
   if (url.pathname === "/api/hl/public/trail") return true;
   if (url.pathname === "/api/hl/public/maxhold") return true;
+  if (url.pathname === "/api/hl/public/dynsize") return true;
   if (url.pathname === "/api/hl/public/news") return true;
   if (!url.pathname.startsWith("/api/")) return true;
   const header = req.headers["x-app-password"];
@@ -36282,6 +36328,11 @@ var server = http2.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/hl/public/longflex") {
       const body = await readJsonBody(req);
       const r = await setLongFlex(body?.enabled);
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/dynsize") {
+      const body = await readJsonBody(req);
+      const r = await setDynSize(body?.enabled);
       return sendJson(res, 200, { ok: true, ...r });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/maxhold") {
