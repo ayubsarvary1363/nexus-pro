@@ -33563,15 +33563,16 @@ var CFG = {
   // گارد سود (٪ دارایی)
   // شورت: بک‌تست ۶ ساله — PF 1.25، در هر سال مثبت
   allowShort: String(process.env.HL_SHORT || "1") !== "0",
-  shortScore: Number(process.env.HL_SHORT_SCORE || 20),
-  // آستانهٔ منفی: امتیاز ≤ −۲۰
+  shortScore: Number(process.env.HL_SHORT_SCORE || 30),
+  // آستانهٔ منفی: بک‌تست ۲۰۹ روزه: ۲۰→۳۰ = PF ۱٫۴۹→۱٫۵۵ · افت ۱۲→۹٪
   rsiMax: Number(process.env.HL_RSI_MAX || 45),
   // شرط RSI برای شورت
   minAdx: Number(process.env.HL_MIN_ADX || 25),
   // کمینهٔ ADX: زیر آن روند «نامشخص» است و وارد نمی‌شویم
   // خرید انعطاف‌پذیر: در بازاری که از میانگین ۵۰ روزه پایین است ولی روند کوتاه‌مدت صعودی شده،
   // با قیمت بالای EMA20 و امتیاز ≥ flexLongScore می‌تواند بخرد (بک‌تست: PF ۱٫۰۴ → ۱٫۱۵)
-  flexLong: String(process.env.HL_FLEX_LONG || "1") !== "0",
+  flexLong: String(process.env.HL_FLEX_LONG || "0") === "1",
+  // پیش‌فرض خاموش (بک‌تست: PF ۱٫۴۹→۱٫۶۰)
   flexLongScore: Number(process.env.HL_FLEX_LONG_SCORE || 0),
   // استاپ/هدف نوسان‌محور: ۱٫۵ برابر ATR روزانه برای حد ضرر و ۲٫۵ برابر برای حد سود
   // (بک‌تست ۲۰۸ روزه: PF ۱٫۰۸ → ۱٫۲۵ · افت ۱۶٪ → ۱۳٪ · هر دو نیمه مثبت)
@@ -33681,7 +33682,7 @@ async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
           })();
           const price = closed[closed.length - 1].close;
           const rsiNow = a?.summary?.rsi14 ?? 100;
-          const mightShort = score <= -CFG.shortScore && price < ma50 && rsiNow < CFG.rsiMax;
+          const mightShort = score <= -shortScoreOf() && price < ma50 && rsiNow < CFG.rsiMax;
           const mightLong = score >= CFG.minScore && price > ma50 || flexOnScan && score >= CFG.flexLongScore;
           const mightSignal = mightShort || mightLong;
           let h4up = false;
@@ -33963,7 +33964,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       continue;
     }
     const flexLongSig = flexLongOf(st) && r.score >= CFG.flexLongScore && r.h4AboveE20 === true;
-    const shortSig = CFG.allowShort && r.score <= -CFG.shortScore && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax;
+    const shortSig = CFG.allowShort && r.score <= -shortScoreOf(st) && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax;
     const nearSignal = r.score >= CFG.minScore && r.trendUp === true || flexLongSig || shortSig;
     if (nearSignal && news && news.globalShock) {
       const shockOk = shortSig && shockAllowsShort(st);
@@ -34010,7 +34011,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       }
       continue;
     }
-    if (block4hOf(st) && r.score <= -CFG.shortScore && r.h4up) {
+    if (block4hOf(st) && r.score <= -shortScoreOf(st) && r.h4up) {
       actions.push({ coin, action: "SKIP", reason: "\u0645\u0648\u0645\u0646\u062A\u0648\u0645 \u06F4 \u0633\u0627\u0639\u062A\u0647 \xB7 \u0642\u06CC\u0645\u062A \u062F\u0631 \u06F1\u06F2 \u0633\u0627\u0639\u062A \u06AF\u0630\u0634\u062A\u0647 \u0635\u0639\u0648\u062F\u06CC" });
       continue;
     }
@@ -34018,7 +34019,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       candidates.push({ ...r, side: "long", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0628\u0627\u0644\u0627\u06CC MA50` });
     } else if (flexLongSig) {
       candidates.push({ ...r, side: "long", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0631\u0648\u0646\u062F \u06F4\u0633\u0627\u0639\u062A\u0647 \u0628\u0627\u0644\u0627\u06CC EMA20` });
-    } else if (CFG.allowShort && r.score <= -CFG.shortScore && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax && !(block4hOf(st) && r.h4up)) {
+    } else if (CFG.allowShort && r.score <= -shortScoreOf(st) && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax && !(block4hOf(st) && r.h4up)) {
       candidates.push({ ...r, side: "short", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0632\u06CC\u0631 MA50 \xB7 RSI ${r.rsi?.toFixed(0)}` });
     }
   }
@@ -34557,7 +34558,17 @@ function atrStopsOf(stArg) {
 }
 function flexLongOf(stArg) {
   const s = stArg || load();
-  return s.longFlex !== false;
+  return s.longFlex === void 0 ? Boolean(CFG.flexLong) : Boolean(s.longFlex);
+}
+function shortScoreOf(stArg) {
+  const s = stArg || load();
+  const v = Number(s.shortScore);
+  return Number.isFinite(v) && v >= 5 && v <= 90 ? Math.round(v) : CFG.shortScore;
+}
+async function setShortScore(n2) {
+  const v = Math.max(5, Math.min(90, Math.round(Number(n2) || CFG.shortScore)));
+  saveSettings({ shortScore: v });
+  return { shortScore: v };
 }
 async function setLongFlex(enabled) {
   const v = enabled === void 0 ? true : Boolean(enabled);
@@ -34728,6 +34739,7 @@ async function publicState() {
     })(),
     dynSize: dynSizeOf(st),
     onePerDay: onePerDayOf(st),
+    shortScore: shortScoreOf(st),
     marginCapPct: marginCapOf(st),
     shortRsi: shortRsiCfgOf(st),
     trail: trailOf(st),
@@ -34819,8 +34831,8 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u0622\u0633\u062A\u0627\u0646\u0647\u0654 \u0633\u0648\u062F</span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setPct(-5,1)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+(gd.profitPct===undefined?gd.pct:gd.profitPct)+'\u066A</b><button onclick="setPct(5,1)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F\u0627\u06A9\u062B\u0631 \u067E\u0648\u0632\u06CC\u0634\u0646 \u0628\u0627\u0632</span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setMaxPos(-1)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+(d.cfg.maxPositions)+'</b><button onclick="setMaxPos(1)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F\u0627\u0642\u0644 ADX (\u062A\u0634\u062E\u06CC\u0635 \u0631\u0648\u0646\u062F)</span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setAdx(-5)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+(d.cfg.minAdx===undefined?25:d.cfg.minAdx)+'</b><button onclick="setAdx(5)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0622\u0633\u062A\u0627\u0646\u0647\u0654 \u0627\u0645\u062A\u06CC\u0627\u0632 \u0634\u0648\u0631\u062A <span style="font-size:11px;color:#68788f">(\u2212\u0627\u0645\u062A\u06CC\u0627\u0632 \u0644\u0627\u0632\u0645 \xB7 \u0628\u06A9\u200C\u062A\u0633\u062A: \u06F3\u06F0)</span></span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setSS(-10)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+(d.shortScore===undefined?30:d.shortScore)+'</b><button onclick="setSS(10)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0645\u0648\u0645\u0646\u062A\u0648\u0645 \u06F4\u0633\u0627\u0639\u062A\u0647 <span style="font-size:11px;color:#68788f">(\u0634\u0648\u0631\u062A \u0646\u06AF\u06CC\u0631 \u0648\u0642\u062A\u06CC \u06F1\u06F2 \u0633\u0627\u0639\u062A \u0635\u0639\u0648\u062F\u06CC \u0627\u0633\u062A)</span></span><span class="v"><button onclick="toggleShort4h()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.short4h!==false?"#12301f":"#1a2334")+';color:'+(d.short4h!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.short4h!==false?"#1f6b4a":"#243349")+'">'+(d.short4h!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
-  `h+='<div class="r"><span class="k">\u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646 \u0648\u0631\u0648\u062F \u0645\u062C\u062F\u062F <span style="font-size:11px;color:#68788f">(\u0628\u0639\u062F \u0627\u0632 \u0647\u0631 \u0628\u0633\u062A\u0646)</span></span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setReentry(-60)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+((d.reentryMin===undefined?360:d.reentryMin)===0?"\u062E\u0627\u0645\u0648\u0634":Math.round((d.reentryMin===undefined?360:d.reentryMin)/60)+" \u0633\u0627\u0639\u062A")+'</b><button onclick="setReentry(60)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062E\u0631\u06CC\u062F \u062F\u0631 \u0631\u0648\u0646\u062F \u06A9\u0648\u062A\u0627\u0647\u200C\u0645\u062F\u062A <span style="font-size:11px;color:#68788f">(\u06F4\u0633\u0627\u0639\u062A\u0647 \u0628\u0627\u0644\u0627\u06CC EMA20 \xB7 \u0628\u062F\u0648\u0646 \u0646\u06CC\u0627\u0632 \u0628\u0647 MA50)</span></span><span class="v"><button onclick="toggleLongFlex()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.longFlex!==false?"#12301f":"#1a2334")+';color:'+(d.longFlex!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.longFlex!==false?"#1f6b4a":"#243349")+'">'+(d.longFlex!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0627\u0633\u062A\u0627\u067E \u0646\u0648\u0633\u0627\u0646\u200C\u0645\u062D\u0648\u0631 <span style="font-size:11px;color:#68788f">(\u06F1\u066B\u06F5\xD7ATR \xB7 \u0647\u062F\u0641 \u06F2\u066B\u06F5\xD7ATR)</span></span><span class="v"><button onclick="toggleAtrStops()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.atrStops!==false?"#12301f":"#1a2334")+';color:'+(d.atrStops!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.atrStops!==false?"#1f6b4a":"#243349")+'">'+(d.atrStops!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0631\u06CC\u0633\u062A \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 <span style="font-size:11px;color:#68788f">(\u0622\u0632\u0627\u062F \u06A9\u0631\u062F\u0646 \u0641\u0648\u0631\u06CC \u0647\u0645\u0647\u0654 \u0633\u06A9\u0647\u200C\u0647\u0627)</span></span><span class="v"><button onclick="clearCD()" style="padding:7px 13px;border-radius:9px;border:1px solid #2a3a52;background:#16202e;color:#e8eef7;font-size:13px;font-family:inherit">\u0631\u06CC\u0633\u062A \u06A9\u0646</button></span></div>';`,
@@ -34831,7 +34843,6 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u06CC\u06A9 \u0648\u0631\u0648\u062F \u062F\u0631 \u0631\u0648\u0632 <span style="font-size:11px;color:#68788f">(\u0686\u0631\u062E\u0634 \u0648 \u06A9\u0627\u0631\u0645\u0632\u062F \u06F1\u06F0 \u0628\u0631\u0627\u0628\u0631 \u06A9\u0645\u062A\u0631)</span></span><span class="v"><button onclick="toggleOneDay()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(window.__od!==false?"#12301f":"#1a2334")+';color:'+(window.__od!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(window.__od!==false?"#1f6b4a":"#243349")+'">'+(window.__od!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0634\u0648\u0631\u062A \u0641\u0642\u0637 \u062F\u0631 \u0646\u0632\u0648\u0644 BTC <span style="font-size:11px;color:#68788f">(RSI \u0631\u0648\u0632\u0627\u0646\u0647\u0654 \u0628\u06CC\u062A\u200C\u06A9\u0648\u06CC\u0646)</span></span><span class="v"><button onclick="toggleShortRsi()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(window.__sr!==false?"#12301f":"#1a2334")+';color:'+(window.__sr!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(window.__sr!==false?"#1f6b4a":"#243349")+'">'+(window.__sr!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0633\u0642\u0641 \u0645\u0627\u0631\u062C\u06CC\u0646 <span style="font-size:11px;color:#68788f">(\u062F\u0631\u0635\u062F \u0633\u0631\u0645\u0627\u06CC\u0647 \u062F\u0631\u06AF\u06CC\u0631)</span></span><span class="v"><button onclick="cycleMarginCap()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(true?"#12301f":"#1a2334")+';color:'+(true?"#34d399":"#8fa0b8")+';border:1px solid '+(true?"#1f6b4a":"#243349")+'">'+(true?"\u066A":"\u066A")+'</button></span></div>';`,
-  `h+='<div class="r"><span class="k">\u0645\u0628\u0644\u063A \u0647\u0631 \u0645\u0639\u0627\u0645\u0644\u0647 <span style="font-size:11px;color:#68788f">(\u0645\u062D\u0627\u0633\u0628\u0647\u200C\u0634\u062F\u0647 \u0627\u0632 \u0645\u0648\u062C\u0648\u062F\u06CC)</span></span><span class="v"><button onclick="void 0" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+"$"+(d.sizing&&d.sizing.notional||0)+" \xD7 "+(d.sizing&&d.sizing.nEff||0)+" \u067E\u0648\u0632\u06CC\u0634\u0646"+'</button></span></div>';`,
   // ── کارت خبر ──
   `var nw=d.news||{};h+='<div class="c"><div class="t">\u0627\u062E\u0628\u0627\u0631 \u0645\u0639\u062A\u0628\u0631 '+((nw.enabled)?"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u0631\u0648\u0634\u0646":"\xB7 \u0641\u06CC\u0644\u062A\u0631 \u062E\u0627\u0645\u0648\u0634")+'</div>';`,
   `if(nw.globalShock){h+='<div style="color:#f0596b;font-size:12.5px;line-height:1.7;padding:2px 0">\u26A0 \u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631: '+escStr(nw.globalShock)+'</div>';}`,
@@ -34841,15 +34852,6 @@ var HL_PAGE = [
   `h+='<div style="font-size:12px;line-height:1.65;padding:3px 0;border-top:1px solid #1c2739;color:'+col+'">\u2022 '+escStr(it.title.slice(0,95))+' <span style="color:#68788f">\xB7 '+escStr(it.source)+'</span></div>';}`,
   `h+='<div style="padding-top:8px"><button onclick="toggleNews()" style="width:100%;padding:10px;font-size:12.5px;font-weight:700;border-radius:11px;font-family:inherit;background:'+(nw.enabled?"#12301f":"#1a2334")+';color:'+(nw.enabled?"#34d399":"#8fa0b8")+';border:1px solid '+(nw.enabled?"#1f6b4a":"#243349")+'">'+(nw.enabled?"\u0641\u06CC\u0644\u062A\u0631 \u062E\u0628\u0631\u06CC \u0631\u0648\u0634\u0646 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u062F\u0646 \u0628\u0632\u0646":"\u0641\u06CC\u0644\u062A\u0631 \u062E\u0628\u0631\u06CC \u062E\u0627\u0645\u0648\u0634 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u0631\u0648\u0634\u0646 \u06A9\u0631\u062F\u0646 \u0628\u0632\u0646")+'</button></div></div>';`,
   `h+='<div style="padding-top:8px"><button onclick="toggleGuard()" style="width:100%;padding:11px;font-size:13px;font-weight:700;border-radius:11px;font-family:inherit;background:'+(gd.enabled?"#12301f":"#1a2334")+';color:'+(gd.enabled?"#34d399":"#8fa0b8")+';border:1px solid '+(gd.enabled?"#1f6b4a":"#243349")+'">'+(gd.enabled?"\u06AF\u0627\u0631\u062F \u0631\u0648\u0634\u0646 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u062F\u0646 \u0628\u0632\u0646":"\u06AF\u0627\u0631\u062F \u062E\u0627\u0645\u0648\u0634 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u0631\u0648\u0634\u0646 \u06A9\u0631\u062F\u0646 \u0628\u0632\u0646")+'</button></div>';`,
-  `h+='<div class="c"><div class="t">\u0647\u062F\u0641 \u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0644</div>';`,
-  "var tg=d.target||{enabled:false,usd:0,step:5,hit:false,total:0};",
-  `h+='<div class="r" style="border:0"><span class="k">\u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0644 (\u0639\u062F\u062F \u0635\u0631\u0627\u0641\u06CC)</span><span class="v">'+mo(tg.total||0)+'</span></div>';`,
-  `h+='<div class="r"><span class="k">\u0647\u062F\u0641 <span style="font-size:11px;color:#68788f">(\u0632\u062F\u0646 \u0639\u062F\u062F = \u062A\u0627\u06CC\u067E \u062F\u0633\u062A\u06CC)</span></span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setTarget(-5)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b onclick="askTarget()" style="cursor:pointer;color:#5fd0a8;text-decoration:underline dotted">'+(tg.usd?mo(tg.usd):"\u062A\u0639\u06CC\u06CC\u0646 \u06A9\u0646\u06CC\u062F")+'</b><button onclick="setTarget(5)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
-  `h+='<div class="r"><span class="k">\u067E\u0644\u0647\u0654 \u0627\u0641\u0632\u0627\u06CC\u0634 \u0628\u0639\u062F \u0627\u0632 \u0647\u0631 \u0628\u0633\u062A\u0646</span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setStep(-1)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+mo(tg.step||5)+'</b><button onclick="setStep(1)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
-  `h+='<div class="r"><span class="k">\u0648\u0636\u0639\u06CC\u062A</span><span class="v" style="color:'+(tg.enabled?"#34d399":"#7d8ca3")+'">'+(tg.enabled?"\u0631\u0648\u0634\u0646 \xB7 \u0647\u0631 \u06F1\u06F0 \u062B\u0627\u0646\u06CC\u0647":"\u062E\u0627\u0645\u0648\u0634")+'</span></div>';`,
-  `if(tg.lastHitAt){var ago=Math.max(1,Math.round((Date.now()-tg.lastHitAt)/60000));h+='<div style="font-size:12px;line-height:1.7;color:#f0a95b;padding:4px 0">\u0622\u062E\u0631\u06CC\u0646 \u0628\u0633\u062A\u0646: '+ago+' \u062F\u0642\u06CC\u0642\u0647 \u067E\u06CC\u0634 \xB7 \u0647\u062F\u0641 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0631\u0641\u062A \u0631\u0648\u06CC '+mo(tg.usd)+'</div>';}`,
-  `h+='<div style="font-size:11.5px;line-height:1.6;color:#68788f;padding:4px 0">\u0628\u0627 \u0631\u0633\u06CC\u062F\u0646 \u0645\u0648\u062C\u0648\u062F\u06CC \u0628\u0647 \u0647\u062F\u0641\u060C \u0647\u0645\u0647 \u0628\u0633\u062A\u0647 \u0645\u06CC\u200C\u0634\u0648\u062F \u0648 \u0631\u0628\u0627\u062A \u0628\u0644\u0627\u0641\u0627\u0635\u0644\u0647 \u0628\u0627 \u0647\u0645\u0627\u0646 \u0642\u0648\u0627\u0646\u06CC\u0646 \u0648\u0631\u0648\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u0645\u0639\u0627\u0645\u0644\u0647 \u0645\u06CC\u200C\u06A9\u0646\u062F.</div>';`,
-  `h+='<div style="padding-top:8px"><button onclick="toggleTarget()" style="width:100%;padding:11px;font-size:13px;font-weight:700;border-radius:11px;font-family:inherit;background:'+(tg.enabled?"#12301f":"#1a2334")+';color:'+(tg.enabled?"#34d399":"#8fa0b8")+';border:1px solid '+(tg.enabled?"#1f6b4a":"#243349")+'">'+(tg.enabled?"\u0647\u062F\u0641 \u0631\u0648\u0634\u0646 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u062E\u0627\u0645\u0648\u0634 \u06A9\u0631\u062F\u0646 \u0628\u0632\u0646":"\u0647\u062F\u0641 \u062E\u0627\u0645\u0648\u0634 \u0627\u0633\u062A \u2014 \u0628\u0631\u0627\u06CC \u0631\u0648\u0634\u0646 \u06A9\u0631\u062F\u0646 \u0628\u0632\u0646")+'</button></div>';`,
   "h+='</div>';",
   `h+='<div class="r"><span class="k">\u067E\u0648\u0632\u06CC\u0634\u0646 \u0628\u0627\u0632</span><span class="v">'+d.positions.length+" \u0627\u0632 "+d.cfg.maxPositions+'</span></div></div>';`,
   // پوزیشن‌ها
@@ -34875,7 +34877,7 @@ var HL_PAGE = [
   `h+='<div class="c"><div class="t">\u0622\u062E\u0631\u06CC\u0646 \u0627\u0642\u062F\u0627\u0645\u200C\u0647\u0627</div><div class="log">';`,
   'for(const a of d.recent)h+=a.coin+" \xB7 "+a.action+" \xB7 "+(a.reason||"")+"<br>";',
   'h+="</div></div>";}',
-  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
+  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
   'async function tick(){try{const r=await fetch("/api/hl/public/state");render(await r.json())}catch(e){}}',
@@ -34921,6 +34923,7 @@ var HL_PAGE = [
   'function toggleOneDay(){var n=!(window.__od!==false);fetch("/api/hl/public/oneday",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__od=x.onePerDay;msg("\u06CC\u06A9 \u0648\u0631\u0648\u062F \u062F\u0631 \u0631\u0648\u0632 "+(x.onePerDay?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.onePerDay?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleShortRsi(){var n=!(window.__sr!==false);fetch("/api/hl/public/shortrsi",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__sr=x.enabled;msg("\u0641\u06CC\u0644\u062A\u0631 \u0646\u0632\u0648\u0644 BTC "+(x.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.enabled?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function cycleMarginCap(){var v=[25,40,60,95],i=v.indexOf(window.__mc||40),n=v[(i+1)%v.length];fetch("/api/hl/public/margincap",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pct:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__mc=x.marginCapPct;msg("\u0633\u0642\u0641 \u0645\u0627\u0631\u062C\u06CC\u0646 "+x.marginCapPct+"\u066A \u0634\u062F","#34d399");setTimeout(tick,500)}})}',
+  'function setSS(v){var c=(window.__ss===undefined?30:window.__ss)+v;c=Math.max(5,Math.min(90,c));fetch("/api/hl/public/shortscore",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({score:c})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__ss=x.shortScore;msg("\u0622\u0633\u062A\u0627\u0646\u0647\u0654 \u0627\u0645\u062A\u06CC\u0627\u0632 \u0634\u0648\u0631\u062A "+x.shortScore,"#34d399");setTimeout(tick,400)}else{msg("\u062E\u0637\u0627: "+(x.error||"?"),"#f0596b")}})}',
   'function clearCD(){if(!confirm("\u0647\u0645\u0647\u0654 \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 \u0631\u06CC\u0633\u062A \u0634\u0648\u0646\u062F\u061F"))return;fetch("/api/hl/public/clearcd",{method:"POST"}).then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0631\u06CC\u0633\u062A \u0634\u062F \xB7 "+x.cleared+" \u0645\u0648\u0631\u062F \u0622\u0632\u0627\u062F \u0634\u062F","#34d399");setTimeout(tick,600)}else{msg("\u062E\u0637\u0627","#f0596b")}}).catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function toggleShort4h(){var n=!(window.__s4!==false);",
   'fetch("/api/hl/public/short4h",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})})',
@@ -34928,7 +34931,6 @@ var HL_PAGE = [
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function setReentry(delta){var cur=(window.__re===undefined?360:window.__re);var v=Math.max(0,Math.min(1440,Number(cur||0)+delta));",
   'fetch("/api/hl/public/reentry",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({minutes:v})})',
-  '.then(function(r){return r.json()}).then(function(x){if(x.ok){window.__re=x.reentryMin;msg("\u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646 \u0648\u0631\u0648\u062F \u0645\u062C\u062F\u062F "+(x.reentryMin?Math.round(x.reentryMin/60)+" \u0633\u0627\u0639\u062A":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F","#34d399");setTimeout(tick,400)}else{msg("\u062E\u0637\u0627","#f0596b")}})',
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function toggleLongFlex(){var n=!(window.__lf!==false);",
   'fetch("/api/hl/public/longflex",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})})',
@@ -36288,6 +36290,7 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/dynsize") return true;
   if (url.pathname === "/api/hl/public/oneday") return true;
   if (url.pathname === "/api/hl/public/log") return true;
+  if (url.pathname === "/api/hl/public/shortscore") return true;
   if (url.pathname === "/api/hl/public/margincap") return true;
   if (url.pathname === "/api/hl/public/shortrsi") return true;
   if (url.pathname === "/api/hl/public/news") return true;
@@ -36436,6 +36439,11 @@ var server = http2.createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/api/hl/public/log") {
       const n2 = Math.min(200, Math.max(1, Number(new URL(req.url, "http://x").searchParams.get("n")) || 40));
       return sendJson(res, 200, recentLog(n2));
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/shortscore") {
+      const body = await readJsonBody(req);
+      const r = await setShortScore(body?.score);
+      return sendJson(res, 200, { ok: true, ...r });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/oneday") {
       const body = await readJsonBody(req);
