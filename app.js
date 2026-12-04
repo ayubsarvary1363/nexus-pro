@@ -33545,7 +33545,7 @@ var CFG = {
   slPct: Number(process.env.HL_SL_PCT || 5),
   tpPct: Number(process.env.HL_TP_PCT || 12),
   // فقط وقتی استاپ ATR خاموش باشد؛ جفت بک‌تست‌شدهٔ ۵/۱۲
-  maxPositions: Number(process.env.HL_MAX_POSITIONS || 4),
+  maxPositions: Number(process.env.HL_MAX_POSITIONS || 2),
   // بک‌تست ۲۰۸ روزه: نگهداری ۷۲ ساعت در برابر ۴۸ ساعت → PF ۱٫۳۵ → ۱٫۴۸ · بازده +۲۴٪ → +۲۹٪
   // و در هر دو نیمهٔ بازه مثبت (۱٫۵۴ / ۱٫۴۲). (تأیید کاربر: ۲ دسامبر)
   maxHoldBars: Number(process.env.HL_MAX_HOLD_BARS || 72),
@@ -33557,9 +33557,9 @@ var CFG = {
   // اندازه‌گیری روی ۷۲ ساعت واقعی: کارمزد ۶۳٪ سود ناخالص را می‌خورد؛ ۶ ساعت بهترین بود
   reentryMin: Number(process.env.HL_REENTRY_MIN || 360),
   // گارد سود/زیان: اگر مجموع سود/زیان باز از این درصدِ دارایی بیشتر شود، همه بسته می‌شوند
-  pnlGuardPct: Number(process.env.HL_PNL_GUARD_PCT || 18),
+  pnlGuardPct: Number(process.env.HL_PNL_GUARD_PCT || 8),
   // گارد زیان (٪ دارایی)
-  pnlGuardProfitPct: Number(process.env.HL_PNL_GUARD_PROFIT_PCT || 35),
+  pnlGuardProfitPct: Number(process.env.HL_PNL_GUARD_PROFIT_PCT || 15),
   // گارد سود (٪ دارایی)
   // شورت: بک‌تست ۶ ساله — PF 1.25، در هر سال مثبت
   allowShort: String(process.env.HL_SHORT || "1") !== "0",
@@ -33567,7 +33567,7 @@ var CFG = {
   // آستانهٔ منفی: بک‌تست ۲۰۹ روزه: ۲۰→۳۰ = PF ۱٫۴۹→۱٫۵۵ · افت ۱۲→۹٪
   rsiMax: Number(process.env.HL_RSI_MAX || 45),
   // شرط RSI برای شورت
-  minAdx: Number(process.env.HL_MIN_ADX || 25),
+  minAdx: Number(process.env.HL_MIN_ADX || 20),
   // کمینهٔ ADX: زیر آن روند «نامشخص» است و وارد نمی‌شویم
   // خرید انعطاف‌پذیر: در بازاری که از میانگین ۵۰ روزه پایین است ولی روند کوتاه‌مدت صعودی شده،
   // با قیمت بالای EMA20 و امتیاز ≥ flexLongScore می‌تواند بخرد (بک‌تست: PF ۱٫۰۴ → ۱٫۱۵)
@@ -33614,7 +33614,7 @@ function load() {
     s = { trades: [], log: [], lastScanAt: 0, scores: {} };
   }
   const g = loadSettings();
-  if (s.maxPositions === void 0 && g.maxPositions === void 0) s.maxPositions = 4;
+  if (s.maxPositions === void 0 && g.maxPositions === void 0) s.maxPositions = CFG.maxPositions;
   if (g.maxPositions !== void 0) s.maxPositions = g.maxPositions;
   if (g.guard !== void 0) s.guard = g.guard;
   if (g.minAdx !== void 0) s.minAdx = g.minAdx;
@@ -34339,7 +34339,7 @@ async function closeOnePosition(coin, { reason = "\u0628\u0633\u062A\u0646 \u062
 function scanMinOf(stArg) {
   const s = stArg || load();
   const v = Number(s && s.scanMin);
-  const n2 = Number.isFinite(v) && v > 0 ? v : Number(process.env.HL_INTERVAL_MIN) || 1;
+  const n2 = Number.isFinite(v) && v > 0 ? v : Number(process.env.HL_INTERVAL_MIN) || 15;
   return Math.max(1, Math.min(60, Math.round(n2)));
 }
 function setScanMin(min) {
@@ -34550,7 +34550,7 @@ async function setMarginCap(pct) {
 }
 function onePerDayOf(stArg) {
   const s = stArg || load();
-  return s.onePerDay === void 0 ? true : Boolean(s.onePerDay);
+  return s.onePerDay === void 0 ? false : Boolean(s.onePerDay);
 }
 async function setOnePerDay(enabled) {
   const v = Boolean(enabled);
@@ -34985,17 +34985,18 @@ var HL_PAGE = [
   `h+='<div class="c"><div class="t">\u0622\u062E\u0631\u06CC\u0646 \u0627\u0642\u062F\u0627\u0645\u200C\u0647\u0627</div><div class="log">';`,
   'for(const a of d.recent)h+=a.coin+" \xB7 "+a.action+" \xB7 "+(a.reason||"")+"<br>";',
   'h+="</div></div>";}',
-  "function setTPSL(c){",
+  "window.setTPSL=function(c){",
   "var pos=(window.__pos||[]).filter(function(x){return x.coin===c})[0]||{};",
   'var a=window.prompt("\u062D\u062F \u0636\u0631\u0631 "+c+" (\u062F\u0631\u0635\u062F)",pos.slPct?String(pos.slPct):"");if(a===null)return;',
+  'var b=window.prompt("\u062D\u062F \u0633\u0648\u062F "+c+" (\u062F\u0631\u0635\u062F)",pos.tpPct?String(pos.tpPct):"");if(b===null)return;',
   "var sl=parseFloat(a)||0,tp=parseFloat(b)||0;",
   'fetch("/api/hl/public/tpsl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({coin:c,sl:sl,tp:tp})})',
   ".then(function(r){return r.json()}).then(function(d){",
   'if(d.ok){var n=d.current||{};msg(c+": \u062D\u062F \u0636\u0631\u0631 "+(n.sl?n.sl+"\u066A":"\u062E\u0648\u062F\u06A9\u0627\u0631")+" \xB7 \u062D\u062F \u0633\u0648\u062F "+(n.tp?n.tp+"\u066A":"\u062E\u0648\u062F\u06A9\u0627\u0631"),"#34d399");setTimeout(tick,700)}',
   'else msg("\u062E\u0637\u0627: "+(d.error||"\u0646\u0627\u0645\u0634\u062E\u0635"),"#f0596b")}).catch(function(e){msg("\u062E\u0637\u0627: "+e.message,"#f0596b")});',
-  "}",
+  "};",
   "window.__pos=d.positions||[];",
-  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
+  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:true,pct:8,profitPct:15};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
   'async function tick(){try{const r=await fetch("/api/hl/public/state");render(await r.json())}catch(e){}}',
