@@ -33960,12 +33960,18 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       continue;
     }
     const flexLongSig = flexLongOf(st) && r.score >= CFG.flexLongScore && r.h4AboveE20 === true;
-    const nearSignal = r.score >= CFG.minScore && r.trendUp === true || flexLongSig || CFG.allowShort && r.score <= -CFG.shortScore && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax;
+    const shortSig = CFG.allowShort && r.score <= -CFG.shortScore && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax;
+    const nearSignal = r.score >= CFG.minScore && r.trendUp === true || flexLongSig || shortSig;
     if (nearSignal && news && news.globalShock) {
-      const h = news.globalShock.headlines[0];
-      const btc = shockInfo && shockInfo.btc4h !== null ? ` \xB7 BTC \u06F4\u0633 ${shockInfo.btc4h.toFixed(1)}\u066A` : "";
-      actions.push({ coin, action: "SKIP", reason: `\u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631${btc} \xB7 ${String(h?.title || "").slice(0, 60)}` });
-      continue;
+      const shockOk = shortSig && shockAllowsShort(st);
+      if (!shockOk) {
+        const h = news.globalShock.headlines[0];
+        const btc = shockInfo && shockInfo.btc4h !== null ? ` \xB7 BTC \u06F4\u0633 ${shockInfo.btc4h.toFixed(1)}\u066A` : "";
+        actions.push({ coin, action: "SKIP", reason: `\u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631${btc} \xB7 ${String(h?.title || "").slice(0, 60)}` });
+        continue;
+      }
+      const btc2 = shockInfo && shockInfo.btc4h !== null ? ` \xB7 BTC \u06F4\u0633 ${shockInfo.btc4h.toFixed(1)}\u066A` : "";
+      actions.push({ coin, action: "NOTE", reason: `\u062E\u0628\u0631 \u0628\u0627\u0632\u0627\u0631\u06AF\u0633\u062A\u0631 \u0648\u0644\u06CC \u0634\u0648\u0631\u062A${btc2} \u0647\u0645\u200C\u062C\u0647\u062A \u0628\u0627 \u0631\u06CC\u0632\u0634 \xB7 \u0645\u062C\u0627\u0632` });
     }
     if (nearSignal && news && news.blocked && news.blocked[coin]) {
       const b2 = news.blocked[coin];
@@ -34379,9 +34385,14 @@ async function checkEquityTarget({ dryRun = false } = {}) {
   });
   return { triggered: true, ...snap, closed: r.closed, nextTarget: Math.round(next * 100) / 100 };
 }
+function shockAllowsShort(stArg) {
+  const st = stArg || load();
+  return st.newsShockShorts === void 0 ? true : Boolean(st.newsShockShorts);
+}
 function newsCfgOf(stArg) {
   const st = stArg || load();
   return {
+    shockShorts: shockAllowsShort(st),
     enabled: st.newsFilter === void 0 ? String(process.env.HL_NEWS_FILTER || "1") !== "0" : Boolean(st.newsFilter),
     blockHours: Number.isFinite(Number(st.newsBlockHours)) ? Number(st.newsBlockHours) : 12,
     shockHours: Number.isFinite(Number(st.newsShockHours)) ? Number(st.newsShockHours) : 3
@@ -34394,6 +34405,7 @@ async function setNewsFilter(patch = {}) {
     blockHours: patch.blockHours === void 0 ? cur.blockHours : Math.max(1, Math.min(72, Math.round(Number(patch.blockHours)))),
     shockHours: patch.shockHours === void 0 ? cur.shockHours : Math.max(1, Math.min(24, Math.round(Number(patch.shockHours))))
   };
+  if (patch.shockShorts !== void 0) saveSettings({ newsShockShorts: Boolean(patch.shockShorts) });
   saveSettings({ newsFilter: next.enabled, newsBlockHours: next.blockHours, newsShockHours: next.shockHours });
   return next;
 }
@@ -34600,13 +34612,14 @@ async function publicState() {
   } catch {
   }
   const scores = st.scores || {};
-  const top = Object.entries(scores).map(([coin, score]) => ({ coin, score })).sort((a, b2) => b2.score - a.score).slice(0, 5);
+  const top = Object.entries(scores).map(([coin, score]) => ({ coin, score })).sort((a, b2) => Math.abs(b2.score) - Math.abs(a.score)).slice(0, 5);
   let newsBox = null;
   try {
     const nc2 = newsCfgOf(st);
     const ns = newsState({ blockHours: nc2.blockHours, shockHours: nc2.shockHours });
     newsBox = {
       enabled: nc2.enabled,
+      shockShorts: nc2.shockShorts,
       ageSec: ns.ageSec,
       count: ns.count,
       globalShock: ns.globalShock ? ns.globalShock.headlines[0].title : null,
