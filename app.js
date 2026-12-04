@@ -33635,6 +33635,7 @@ function load() {
   if (g.short4h !== void 0) s.short4h = g.short4h;
   else if (s.short4h === void 0) s.short4h = true;
   if (g.marginCapPct !== void 0) s.marginCapPct = g.marginCapPct;
+  if (g.tpSl !== void 0) s.tpSl = g.tpSl;
   if (g.shortScore !== void 0) s.shortScore = g.shortScore;
   if (g.onePerDay !== void 0) s.onePerDay = g.onePerDay;
   if (g.shortRsiEnabled !== void 0) s.shortRsiEnabled = g.shortRsiEnabled;
@@ -34208,8 +34209,11 @@ async function cancelOrphanOrders() {
   return { cancelled: list.length, coins: [...new Set(orphans.map((o) => String(o.coin).toUpperCase()))] };
 }
 async function protectPosition({ coin, isShort, size, entry, slPct, tpPct }, { attempts = 3 } = {}) {
-  const slUse = Number.isFinite(Number(slPct)) && Number(slPct) > 0 ? Number(slPct) : CFG.slPct;
-  const tpUse = Number.isFinite(Number(tpPct)) && Number(tpPct) > 0 ? Number(tpPct) : CFG.tpPct;
+  let slUse = Number.isFinite(Number(slPct)) && Number(slPct) > 0 ? Number(slPct) : CFG.slPct;
+  let tpUse = Number.isFinite(Number(tpPct)) && Number(tpPct) > 0 ? Number(tpPct) : CFG.tpPct;
+  const ovr = tpslFor(coin);
+  if (ovr && ovr.sl) slUse = ovr.sl;
+  if (ovr && ovr.tp) tpUse = ovr.tp;
   const slPx = +(entry * (isShort ? 1 + slUse / 100 : 1 - slUse / 100)).toFixed(6);
   const tpPx = +(entry * (isShort ? 1 - tpUse / 100 : 1 + tpUse / 100)).toFixed(6);
   const want = { sl: slPx, tp: tpPx };
@@ -34453,6 +34457,37 @@ async function setMinAdx(n2) {
   saveSettings({ minAdx: v });
   return { minAdx: v, source: "settings" };
 }
+function tpslOf(stArg) {
+  const s = stArg || load();
+  const m = s && s.tpSl;
+  return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+}
+function tpslFor(coin, stArg) {
+  const m = tpslOf(stArg);
+  const v = m[String(coin || "").toUpperCase()];
+  if (!v || typeof v !== "object") return null;
+  const sl = Number(v.sl) > 0 ? Number(v.sl) : 0;
+  const tp = Number(v.tp) > 0 ? Number(v.tp) : 0;
+  return sl || tp ? { sl, tp } : null;
+}
+function setTpSl(coin, patch = {}) {
+  const key = String(coin || "").toUpperCase();
+  if (!key) return { ok: false, error: "\u0633\u06A9\u0647 \u0644\u0627\u0632\u0645 \u0627\u0633\u062A" };
+  const st = load();
+  const map = { ...tpslOf(st) };
+  const cur = map[key] || {};
+  const sl = patch.sl === void 0 ? Number(cur.sl) || 0 : Math.max(0, Math.min(50, Number(patch.sl) || 0));
+  const tp = patch.tp === void 0 ? Number(cur.tp) || 0 : Math.max(0, Math.min(200, Number(patch.tp) || 0));
+  if (!sl && !tp) delete map[key];
+  else map[key] = { ...sl ? { sl } : {}, ...tp ? { tp } : {} };
+  saveSettings({ tpSl: map });
+  st.tpSl = map;
+  try {
+    fs3.writeFileSync(STATE_FILE2, JSON.stringify(st, null, 1));
+  } catch {
+  }
+  return { ok: true, coin: key, tpSl: map, current: map[key] || null };
+}
 function stopsFor(row, stArg) {
   const s = stArg || load();
   const off = s.atrStops === false;
@@ -34691,7 +34726,21 @@ async function publicState() {
       pnl: p.pnl,
       leverage: p.leverage,
       margin: Math.abs(p.value) / (p.leverage || CFG.leverage),
-      side: p.size > 0 ? "long" : "short"
+      side: p.size > 0 ? "long" : "short",
+      // حد ضرر/سود مؤثر این پوزیشن + اینکه دستی تنظیم شده یا خودکار
+      slPct: (() => {
+        const o = tpslFor(p.coin, st);
+        if (o && o.sl) return o.sl;
+        const t = (st.trades || []).find((x) => x.status === "open" && String(x.coin).toUpperCase() === String(p.coin).toUpperCase());
+        return Number(t?.slPct) > 0 ? Number(t.slPct) : null;
+      })(),
+      tpPct: (() => {
+        const o = tpslFor(p.coin, st);
+        if (o && o.tp) return o.tp;
+        const t = (st.trades || []).find((x) => x.status === "open" && String(x.coin).toUpperCase() === String(p.coin).toUpperCase());
+        return Number(t?.tpPct) > 0 ? Number(t.tpPct) : null;
+      })(),
+      manual: Boolean(tpslFor(p.coin, st))
     }));
   } catch {
   }
@@ -34752,6 +34801,7 @@ async function publicState() {
     dynSize: dynSizeOf(st),
     onePerDay: onePerDayOf(st),
     shortScore: shortScoreOf(st),
+    tpSl: tpslOf(st),
     marginCapPct: marginCapOf(st),
     shortRsi: shortRsiCfgOf(st),
     trail: trailOf(st),
@@ -34874,6 +34924,11 @@ var HL_PAGE = [
   `h+='<div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span style="font-size:11.5px;color:#7d8ca3">\u0648\u0631\u0648\u062F '+fa(p.entry)+" \xB7 \u0641\u0639\u0644\u06CC "+fa(p.mid)+" \xB7 \u0627\u0647\u0631\u0645 "+p.leverage+"\xD7"+'</span>';`,
   "var armNow=armedCoins[p.coin]&&Date.now()-armedCoins[p.coin]<4000;",
   `h+='<button id="cb-'+p.coin+'" onclick="closeOne(\\''+p.coin+'\\')" style="padding:7px 14px;font-size:12px;font-weight:700;border-radius:10px;font-family:inherit;background:'+(armNow?"#7a1f2b":"transparent")+';color:'+(armNow?"#fff":"#f0596b")+';border:1px solid '+(armNow?"#e05a4d":"#5c2b30")+'">'+(armNow?"\u0645\u0637\u0645\u0626\u0646\u06CC\u061F":"\u0628\u0633\u062A\u0646")+'</button></div>';`,
+  `h+='<div style="display:flex;gap:6px;align-items:center;margin-top:4px">';`,
+  `h+='<button onclick="setTPSL(\\''+p.coin+'\\')" style="padding:7px 14px;font-size:12px;font-weight:700;border-radius:10px;font-family:inherit;background:'+(false?"#7a1f2b":"transparent")+';color:'+(false?"#fff":"#9fb0c8")+';border:1px solid '+(false?"#e05a4d":"#23344e")+'">'+(p.slPct?p.slPct+"\u066A":"\u062E\u0648\u062F\u06A9\u0627\u0631")+'</button>';`,
+  `h+='<button onclick="setTPSL(\\''+p.coin+'\\')" style="padding:7px 14px;font-size:12px;font-weight:700;border-radius:10px;font-family:inherit;background:'+(false?"#7a1f2b":"transparent")+';color:'+(false?"#fff":"#9fb0c8")+';border:1px solid '+(false?"#e05a4d":"#23344e")+'">'+("\u062D\u062F \u0633\u0648\u062F "+(p.tpPct?p.tpPct+"\u066A":"\u062E\u0648\u062F\u06A9\u0627\u0631"))+'</button>';`,
+  `if(p.manual)h+='<span style="font-size:10px;color:#f0b45a">\u062F\u0633\u062A\u06CC</span>';`,
+  "h+='</div>';",
   `h+='<div style="font-size:11px;color:#5f6d84;margin-top:2px">\u0645\u0627\u0631\u062C\u06CC\u0646 '+mo(p.margin)+'</div>';`,
   '}h+="</div>";}',
   // امتیازها
@@ -34889,6 +34944,16 @@ var HL_PAGE = [
   `h+='<div class="c"><div class="t">\u0622\u062E\u0631\u06CC\u0646 \u0627\u0642\u062F\u0627\u0645\u200C\u0647\u0627</div><div class="log">';`,
   'for(const a of d.recent)h+=a.coin+" \xB7 "+a.action+" \xB7 "+(a.reason||"")+"<br>";',
   'h+="</div></div>";}',
+  "function setTPSL(c){",
+  "var pos=(window.__pos||[]).filter(function(x){return x.coin===c})[0]||{};",
+  'var a=window.prompt("\u062D\u062F \u0636\u0631\u0631 "+c+" (\u062F\u0631\u0635\u062F)",pos.slPct?String(pos.slPct):"");if(a===null)return;',
+  "var sl=parseFloat(a)||0,tp=parseFloat(b)||0;",
+  'fetch("/api/hl/public/tpsl",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({coin:c,sl:sl,tp:tp})})',
+  ".then(function(r){return r.json()}).then(function(d){",
+  'if(d.ok){var n=d.current||{};msg(c+": \u062D\u062F \u0636\u0631\u0631 "+(n.sl?n.sl+"\u066A":"\u062E\u0648\u062F\u06A9\u0627\u0631")+" \xB7 \u062D\u062F \u0633\u0648\u062F "+(n.tp?n.tp+"\u066A":"\u062E\u0648\u062F\u06A9\u0627\u0631"),"#34d399");setTimeout(tick,700)}',
+  'else msg("\u062E\u0637\u0627: "+(d.error||"\u0646\u0627\u0645\u0634\u062E\u0635"),"#f0596b")}).catch(function(e){msg("\u062E\u0637\u0627: "+e.message,"#f0596b")});',
+  "}",
+  "window.__pos=d.positions||[];",
   "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:false,pct:18,profitPct:35};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
@@ -36304,6 +36369,7 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/log") return true;
   if (url.pathname === "/api/hl/public/shortscore") return true;
   if (url.pathname === "/api/hl/public/margincap") return true;
+  if (url.pathname === "/api/hl/public/tpsl") return true;
   if (url.pathname === "/api/hl/public/shortrsi") return true;
   if (url.pathname === "/api/hl/public/news") return true;
   if (!url.pathname.startsWith("/api/")) return true;
@@ -36456,6 +36522,30 @@ var server = http2.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const r = await setShortScore(body?.score);
       return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/tpsl") {
+      const body = await readJsonBody(req);
+      const r = setTpSl(body?.coin, { sl: body?.sl, tp: body?.tp });
+      if (!r.ok) return sendJson(res, 400, r);
+      let applied = null;
+      try {
+        const stt = await publicState();
+        const p = (stt.positions || []).find((x) => String(x.coin).toUpperCase() === r.coin);
+        if (p) {
+          const cur = r.current || {};
+          applied = await protectPosition({
+            coin: p.coin,
+            isShort: p.size < 0,
+            size: Math.abs(p.size),
+            entry: p.entry,
+            slPct: cur.sl || void 0,
+            tpPct: cur.tp || void 0
+          });
+        }
+      } catch (e) {
+        applied = { ok: false, error: e.message };
+      }
+      return sendJson(res, 200, { ok: true, ...r, applied });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/oneday") {
       const body = await readJsonBody(req);
