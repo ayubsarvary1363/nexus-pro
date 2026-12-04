@@ -33549,8 +33549,8 @@ var CFG = {
   // بک‌تست ۲۰۸ روزه: نگهداری ۷۲ ساعت در برابر ۴۸ ساعت → PF ۱٫۳۵ → ۱٫۴۸ · بازده +۲۴٪ → +۲۹٪
   // و در هر دو نیمهٔ بازه مثبت (۱٫۵۴ / ۱٫۴۲). (تأیید کاربر: ۲ دسامبر)
   maxHoldBars: Number(process.env.HL_MAX_HOLD_BARS || 72),
-  marginCapPct: Number(process.env.HL_MARGIN_CAP_PCT || 40),
-  // حداکثر درصد سرمایه در مارجین (۹۵→۴۰ در ۴ دسامبر: اهرم واقعی ۴٫۷۵× بود، بک‌تست ۰٫۵×)
+  marginCapPct: Number(process.env.HL_MARGIN_CAP_PCT || 95),
+  // کل بودجه بین تعداد معاملهٔ تنظیم‌شده تقسیم می‌شود (خواستهٔ ۴ دسامبر)
   // بعد از بسته شدن یک معامله، تا این مدت دوباره وارد همان سکه نشو (ثانیه‌ای که استاپ خورد و ۱۱ دقیقه بعد دوباره وارد شد)
   cooldownMin: Number(process.env.HL_SL_COOLDOWN_MIN || 120),
   // کول‌داون ورود مجدد: بعد از هر بستن (نه فقط ضرر) چند دقیقه همان سکه دوباره باز نشود
@@ -33634,6 +33634,12 @@ function load() {
   else if (s.reentryMin === void 0) s.reentryMin = CFG.reentryMin;
   if (g.short4h !== void 0) s.short4h = g.short4h;
   else if (s.short4h === void 0) s.short4h = true;
+  if (g.marginCapPct !== void 0) s.marginCapPct = g.marginCapPct;
+  if (g.shortScore !== void 0) s.shortScore = g.shortScore;
+  if (g.onePerDay !== void 0) s.onePerDay = g.onePerDay;
+  if (g.shortRsiEnabled !== void 0) s.shortRsiEnabled = g.shortRsiEnabled;
+  if (g.shortRsiMax !== void 0) s.shortRsiMax = g.shortRsiMax;
+  if (g.newsShockShorts !== void 0) s.newsShockShorts = g.newsShockShorts;
   if (g.newsFilter !== void 0) s.newsFilter = g.newsFilter;
   if (g.newsBlockHours !== void 0) s.newsBlockHours = g.newsBlockHours;
   if (g.newsShockHours !== void 0) s.newsShockHours = g.newsShockHours;
@@ -34515,9 +34521,15 @@ function sizingFor(equity, maxPos, stArg) {
     const n2 = Math.max(1, Math.min(hardMax, Math.floor(budget / Math.max(1, CFG.notionalUsd))));
     return { dyn: false, budget: +budget.toFixed(2), nEff: n2, notional: Number(CFG.notionalUsd), lev, capPct };
   }
-  const nEff = Math.max(1, Math.min(hardMax, Math.floor(budget / minN)));
-  const notional = Math.min(maxN, budget / nEff);
-  return { dyn: true, budget: +budget.toFixed(2), nEff, notional: +notional.toFixed(2), lev, capPct };
+  const want = Math.max(1, Math.min(hardMax, Math.round(Number(maxPos) || CFG.maxPositions)));
+  let nEff = want;
+  let notional = budget / want;
+  if (notional < minN) {
+    nEff = Math.max(1, Math.floor(budget / minN));
+    notional = budget / nEff;
+  }
+  notional = Math.min(maxN, notional);
+  return { dyn: true, budget: +budget.toFixed(2), nEff, want, notional: +notional.toFixed(2), lev, capPct };
 }
 function maxHoldOf(stArg) {
   const s = stArg || load();
@@ -34839,7 +34851,7 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 <span style="font-size:11px;color:#68788f">(\u0641\u0642\u0637 \u0647\u0645\u200C\u062C\u0647\u062A \u0628\u0627 BTC)</span></span><span class="v"><button onclick="toggleRegime()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.regime!==false?"#12301f":"#1a2334")+';color:'+(d.regime!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.regime!==false?"#1f6b4a":"#243349")+'">'+(d.regime!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 <span style="font-size:11px;color:#68788f">(\u0633\u0631\u0628\u0647\u200C\u0633\u0631 \u0628\u0639\u062F \u0627\u0632 \u06F1\xD7ATR)</span></span><span class="v"><button onclick="toggleTrail()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.trail!==false?"#12301f":"#1a2334")+';color:'+(d.trail!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.trail!==false?"#1f6b4a":"#243349")+'">'+(d.trail!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC <span style="font-size:11px;color:#68788f">(\u0633\u0627\u0639\u062A \u2014 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u06F7\u06F2)</span></span><span class="v"><button onclick="cycleMaxHold()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+(d.maxHoldBars||72)+" \u0633\u0627\u0639\u062A"+'</button></span></div>';`,
-  `h+='<div class="r"><span class="k">\u0627\u0646\u062F\u0627\u0632\u0647\u0654 \u067E\u0648\u06CC\u0627 <span style="font-size:11px;color:#68788f">(\u0628\u0648\u062F\u062C\u0647 \u0628\u06CC\u0646 \u067E\u0648\u0632\u06CC\u0634\u0646\u200C\u0647\u0627 \u062A\u0642\u0633\u06CC\u0645 \u0634\u0648\u062F)</span></span><span class="v"><button onclick="toggleDynSize()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.dynSize!==false?"#12301f":"#1a2334")+';color:'+(d.dynSize!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.dynSize!==false?"#1f6b4a":"#243349")+'">'+(d.dynSize!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0627\u0646\u062F\u0627\u0632\u0647\u0654 \u067E\u0648\u06CC\u0627 <span style="font-size:11px;color:#68788f">('+((d.sizing&&d.sizing.nEff)?(d.sizing.nEff+" \xD7 $"+d.sizing.notional+" \u0627\u0632 $"+d.sizing.budget):"\u2014")+')</span></span><span class="v"><button onclick="toggleDynSize()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.dynSize!==false?"#12301f":"#1a2334")+';color:'+(d.dynSize!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.dynSize!==false?"#1f6b4a":"#243349")+'">'+(d.dynSize!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u06CC\u06A9 \u0648\u0631\u0648\u062F \u062F\u0631 \u0631\u0648\u0632 <span style="font-size:11px;color:#68788f">(\u0686\u0631\u062E\u0634 \u0648 \u06A9\u0627\u0631\u0645\u0632\u062F \u06F1\u06F0 \u0628\u0631\u0627\u0628\u0631 \u06A9\u0645\u062A\u0631)</span></span><span class="v"><button onclick="toggleOneDay()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(window.__od!==false?"#12301f":"#1a2334")+';color:'+(window.__od!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(window.__od!==false?"#1f6b4a":"#243349")+'">'+(window.__od!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0634\u0648\u0631\u062A \u0641\u0642\u0637 \u062F\u0631 \u0646\u0632\u0648\u0644 BTC <span style="font-size:11px;color:#68788f">(RSI \u0631\u0648\u0632\u0627\u0646\u0647\u0654 \u0628\u06CC\u062A\u200C\u06A9\u0648\u06CC\u0646)</span></span><span class="v"><button onclick="toggleShortRsi()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(window.__sr!==false?"#12301f":"#1a2334")+';color:'+(window.__sr!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(window.__sr!==false?"#1f6b4a":"#243349")+'">'+(window.__sr!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0633\u0642\u0641 \u0645\u0627\u0631\u062C\u06CC\u0646 <span style="font-size:11px;color:#68788f">(\u062F\u0631\u0635\u062F \u0633\u0631\u0645\u0627\u06CC\u0647 \u062F\u0631\u06AF\u06CC\u0631)</span></span><span class="v"><button onclick="cycleMarginCap()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(true?"#12301f":"#1a2334")+';color:'+(true?"#34d399":"#8fa0b8")+';border:1px solid '+(true?"#1f6b4a":"#243349")+'">'+(true?"\u066A":"\u066A")+'</button></span></div>';`,
