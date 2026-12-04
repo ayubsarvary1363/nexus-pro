@@ -33636,6 +33636,8 @@ function load() {
   else if (s.short4h === void 0) s.short4h = true;
   if (g.marginCapPct !== void 0) s.marginCapPct = g.marginCapPct;
   if (g.tpSl !== void 0) s.tpSl = g.tpSl;
+  if (g.beExit !== void 0) s.beExit = g.beExit;
+  if (g.scanMin !== void 0) s.scanMin = g.scanMin;
   if (g.shortScore !== void 0) s.shortScore = g.shortScore;
   if (g.onePerDay !== void 0) s.onePerDay = g.onePerDay;
   if (g.shortRsiEnabled !== void 0) s.shortRsiEnabled = g.shortRsiEnabled;
@@ -33669,7 +33671,7 @@ async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
     await Promise.all(
       slice.map(async (sym) => {
         try {
-          const candles = await getCandles(sym, CFG.tf, bars);
+          const candles = await getCandlesCached(sym, CFG.tf, bars);
           if (!candles || candles.length < 80) {
             errors.push(`${sym}: \u06A9\u0646\u062F\u0644 \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A (${candles?.length || 0})`);
             return;
@@ -33696,7 +33698,7 @@ async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
           let h4AboveE20 = false;
           try {
             if (!mightSignal) throw new Error("skip4h");
-            const h4 = await getCandles(sym, "4h", 60) || [];
+            const h4 = await getCandlesCached(sym, "4h", 60) || [];
             const closed4 = h4.slice(0, -1);
             if (closed4.length >= 4) {
               const lastC = closed4[closed4.length - 1].close;
@@ -34334,6 +34336,43 @@ async function closeAllPositions({ reason = "\u0628\u0633\u062A\u0646 \u0647\u06
 async function closeOnePosition(coin, { reason = "\u0628\u0633\u062A\u0646 \u062F\u0633\u062A\u06CC" } = {}) {
   return closeMany([coin], { reason });
 }
+function scanMinOf(stArg) {
+  const s = stArg || load();
+  const v = Number(s && s.scanMin);
+  const n2 = Number.isFinite(v) && v > 0 ? v : Number(process.env.HL_INTERVAL_MIN) || 1;
+  return Math.max(1, Math.min(60, Math.round(n2)));
+}
+function setScanMin(min) {
+  const n2 = Math.max(1, Math.min(60, Math.round(Number(min) || 0)));
+  if (!Number.isFinite(n2) || n2 <= 0) return { ok: false, error: "\u0639\u062F\u062F \u0646\u0627\u0645\u0639\u062A\u0628\u0631" };
+  const st = load();
+  saveSettings({ scanMin: n2 });
+  st.scanMin = n2;
+  try {
+    fs3.writeFileSync(STATE_FILE2, JSON.stringify(st, null, 1));
+  } catch {
+  }
+  return { ok: true, scanMin: n2 };
+}
+var CANDLE_CACHE = /* @__PURE__ */ new Map();
+async function getCandlesCached(coin, tf, bars, ttlMs = 9e4) {
+  const key = `${String(coin).toUpperCase()}:${tf}:${bars}`;
+  const hit = CANDLE_CACHE.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.p;
+  const p = getCandles(coin, tf, bars);
+  CANDLE_CACHE.set(key, { at: Date.now(), p });
+  try {
+    return await p;
+  } catch (e) {
+    CANDLE_CACHE.delete(key);
+    throw e;
+  }
+}
+function beExitOf(stArg) {
+  const s = stArg || load();
+  const m = s && s.beExit;
+  return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+}
 function guardOf(st) {
   const g = st.guard || {};
   return {
@@ -34802,6 +34841,8 @@ async function publicState() {
     onePerDay: onePerDayOf(st),
     shortScore: shortScoreOf(st),
     tpSl: tpslOf(st),
+    beExit: beExitOf(st),
+    scanMin: scanMinOf(st),
     marginCapPct: marginCapOf(st),
     shortRsi: shortRsiCfgOf(st),
     trail: trailOf(st),
@@ -36370,6 +36411,7 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/shortscore") return true;
   if (url.pathname === "/api/hl/public/margincap") return true;
   if (url.pathname === "/api/hl/public/tpsl") return true;
+  if (url.pathname === "/api/hl/public/scanmin") return true;
   if (url.pathname === "/api/hl/public/shortrsi") return true;
   if (url.pathname === "/api/hl/public/news") return true;
   if (!url.pathname.startsWith("/api/")) return true;
@@ -36522,6 +36564,12 @@ var server = http2.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const r = await setShortScore(body?.score);
       return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/scanmin") {
+      const body = await readJsonBody(req);
+      const r = setScanMin(body?.min);
+      if (!r.ok) return sendJson(res, 400, r);
+      return sendJson(res, 200, { ...r, note: "\u0627\u0632 \u0686\u0631\u062E\u0647\u0654 \u0628\u0639\u062F\u06CC \u0627\u0639\u0645\u0627\u0644 \u0645\u06CC\u200C\u0634\u0648\u062F" });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/tpsl") {
       const body = await readJsonBody(req);
@@ -37149,14 +37197,24 @@ if (process.env.HL_AGENT_KEY) {
   }, 1e4);
 }
 if (String(process.env.HL_AUTORUN || "") === "1" && process.env.HL_AGENT_KEY) {
-  const everyMin = Math.max(5, Number(process.env.HL_INTERVAL_MIN) || 15);
   const live = String(process.env.HL_LIVE_CONFIRM || "").toUpperCase() === "YES";
-  console.log(`[hl-bot] \u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F \u0641\u0639\u0627\u0644: \u0647\u0631 ${everyMin} \u062F\u0642\u06CC\u0642\u0647 \xB7 \u062D\u0627\u0644\u062A: ${live ? "\u0648\u0627\u0642\u0639\u06CC" : "\u0646\u0645\u0627\u06CC\u0634\u06CC"}`);
+  console.log(`[hl-bot] \u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F \u0641\u0639\u0627\u0644: \u0647\u0631 ${scanMinOf()} \u062F\u0642\u06CC\u0642\u0647 (\u0642\u0627\u0628\u0644 \u062A\u063A\u06CC\u06CC\u0631) \xB7 \u062D\u0627\u0644\u062A: ${live ? "\u0648\u0627\u0642\u0639\u06CC" : "\u0646\u0645\u0627\u06CC\u0634\u06CC"}`);
   const tick = async () => {
     await runHlCycleGuarded(!live, "\u0632\u0645\u0627\u0646\u200C\u0628\u0646\u062F");
   };
-  setTimeout(tick, 2e4);
-  setInterval(tick, everyMin * 6e4);
+  let nextAt = Date.now() + 2e4;
+  const loop = async () => {
+    if (Date.now() >= nextAt) {
+      const started = Date.now();
+      try {
+        await tick();
+      } catch {
+      }
+      nextAt = started + scanMinOf() * 6e4;
+    }
+    setTimeout(loop, 5e3);
+  };
+  loop();
   let watching = false;
   const watchClosed = async () => {
     if (watching) return;
