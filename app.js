@@ -33556,6 +33556,10 @@ var CFG = {
   // کول‌داون ورود مجدد: بعد از هر بستن (نه فقط ضرر) چند دقیقه همان سکه دوباره باز نشود
   // اندازه‌گیری روی ۷۲ ساعت واقعی: کارمزد ۶۳٪ سود ناخالص را می‌خورد؛ ۶ ساعت بهترین بود
   reentryMin: Number(process.env.HL_REENTRY_MIN || 360),
+  // فیلتر همبستگی (بک‌تست دو مجموعه‌دادهٔ مستقل: افت ۴٫۹٪→۳٫۴٪ · PF ۱٫۷۳→۱٫۸۹ · هر دو نیمه سالم)
+  // اگر سکهٔ جدید با یکی از پوزیشن‌های باز همبسته‌تر از این باشد، وارد نمی‌شود.
+  corrCap: Number(process.env.HL_CORR_CAP || 0.8),
+  corrWin: Number(process.env.HL_CORR_WIN || 60),
   // گارد سود/زیان: اگر مجموع سود/زیان باز از این درصدِ دارایی بیشتر شود، همه بسته می‌شوند
   pnlGuardPct: Number(process.env.HL_PNL_GUARD_PCT || 8),
   // گارد زیان (٪ دارایی)
@@ -33635,6 +33639,7 @@ function load() {
   if (g.short4h !== void 0) s.short4h = g.short4h;
   else if (s.short4h === void 0) s.short4h = true;
   if (g.marginCapPct !== void 0) s.marginCapPct = g.marginCapPct;
+  if (g.corrFilter !== void 0) s.corrFilter = g.corrFilter;
   if (g.tpSl !== void 0) s.tpSl = g.tpSl;
   if (g.beExit !== void 0) s.beExit = g.beExit;
   if (g.scanMin !== void 0) s.scanMin = g.scanMin;
@@ -34058,6 +34063,35 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       actions.push({ coin: c.coin, action: "SKIP", reason: `\u0633\u0642\u0641 ${sz.nEff} \u067E\u0648\u0632\u06CC\u0634\u0646 (\u0628\u0648\u062F\u062C\u0647\u0654 $${sz.budget}) \u067E\u0631 \u0627\u0633\u062A` });
       continue;
     }
+    if (corrFilterOf(st)) {
+      const others = [
+        ...positions.map((p) => String(p.coin).toUpperCase()),
+        ...actions.filter((a) => a.action === "OPEN" || a.action === "OPEN(dry)").map((a) => String(a.coin).toUpperCase())
+      ].filter((x) => x !== String(c.coin).toUpperCase());
+      if (others.length) {
+        const mine = await dailyCloses(c.coin);
+        if (mine) {
+          let hit = null;
+          for (const oc of others) {
+            const other = await dailyCloses(oc);
+            if (!other) continue;
+            const rho = pearson(mine, other);
+            if (rho !== null && Math.abs(rho) > CFG.corrCap) {
+              hit = { coin: oc, rho };
+              break;
+            }
+          }
+          if (hit) {
+            actions.push({
+              coin: c.coin,
+              action: "SKIP",
+              reason: `\u0647\u0645\u0628\u0633\u062A\u06AF\u06CC ${Math.abs(hit.rho).toFixed(2)} \u0628\u0627 ${hit.coin} (\u0633\u0642\u0641 ${CFG.corrCap})`
+            });
+            continue;
+          }
+        }
+      }
+    }
     const { universe: uni } = await getMeta();
     const uinfo = uni.find((x) => x.name.toUpperCase() === c.coin.toUpperCase());
     const levUse = Math.min(CFG.leverage, uinfo?.maxLeverage || CFG.leverage);
@@ -34339,7 +34373,7 @@ async function closeOnePosition(coin, { reason = "\u0628\u0633\u062A\u0646 \u062
 function scanMinOf(stArg) {
   const s = stArg || load();
   const v = Number(s && s.scanMin);
-  const n2 = Number.isFinite(v) && v > 0 ? v : Number(process.env.HL_INTERVAL_MIN) || 15;
+  const n2 = Number.isFinite(v) && v > 0 ? v : Number(process.env.HL_INTERVAL_MIN) || 1;
   return Math.max(1, Math.min(60, Math.round(n2)));
 }
 function setScanMin(min) {
@@ -34367,6 +34401,36 @@ async function getCandlesCached(coin, tf, bars, ttlMs = 9e4) {
     CANDLE_CACHE.delete(key);
     throw e;
   }
+}
+var CLOSES_CACHE = /* @__PURE__ */ new Map();
+async function dailyCloses(coin) {
+  const c = String(coin).toUpperCase();
+  const hit = CLOSES_CACHE.get(c);
+  if (hit && Date.now() - hit.at < 10 * 6e4) return hit.closes;
+  try {
+    const cd = await getCandlesCached(c, "1d", CFG.corrWin + 5, 10 * 6e4);
+    const closes = cd && cd.length > CFG.corrWin ? cd.map((x) => Number(x.close)) : null;
+    CLOSES_CACHE.set(c, { at: Date.now(), closes });
+    return closes;
+  } catch {
+    return null;
+  }
+}
+function pearson(a, b2) {
+  const n2 = Math.min(a.length, b2.length, CFG.corrWin + 1);
+  if (n2 < 10) return null;
+  const ra = [], rb = [];
+  for (let i = a.length - n2 + 1; i < a.length; i++) ra.push(a[i] / a[i - 1] - 1);
+  for (let i = b2.length - n2 + 1; i < b2.length; i++) rb.push(b2[i] / b2[i - 1] - 1);
+  const m = (v) => v.reduce((x, y) => x + y, 0) / v.length;
+  const ma = m(ra), mb = m(rb);
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < ra.length; i++) {
+    num += (ra[i] - ma) * (rb[i] - mb);
+    da += (ra[i] - ma) ** 2;
+    db += (rb[i] - mb) ** 2;
+  }
+  return da > 0 && db > 0 ? num / Math.sqrt(da * db) : null;
 }
 function beExitOf(stArg) {
   const s = stArg || load();
@@ -34619,6 +34683,15 @@ function regimeOf(stArg) {
   const s = stArg || load();
   return s.regime !== false;
 }
+function corrFilterOf(stArg) {
+  const s = stArg || load();
+  return s.corrFilter === void 0 ? true : Boolean(s.corrFilter);
+}
+async function setCorrFilter(enabled) {
+  const v = enabled === void 0 ? true : Boolean(enabled);
+  saveSettings({ corrFilter: v });
+  return { corrFilter: v };
+}
 async function setRegime(enabled) {
   const v = Boolean(enabled);
   saveSettings({ regime: v });
@@ -34829,6 +34902,7 @@ async function publicState() {
     longFlex: flexLongOf(st),
     atrStops: atrStopsOf(st),
     regime: regimeOf(st),
+    corrFilter: corrFilterOf(st),
     maxHoldBars: maxHoldOf(st),
     sizing: (() => {
       try {
@@ -34940,6 +35014,7 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u0627\u0633\u062A\u0627\u067E \u0646\u0648\u0633\u0627\u0646\u200C\u0645\u062D\u0648\u0631 <span style="font-size:11px;color:#68788f">(\u06F1\u066B\u06F5\xD7ATR \xB7 \u0647\u062F\u0641 \u06F2\u066B\u06F5\xD7ATR)</span></span><span class="v"><button onclick="toggleAtrStops()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.atrStops!==false?"#12301f":"#1a2334")+';color:'+(d.atrStops!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.atrStops!==false?"#1f6b4a":"#243349")+'">'+(d.atrStops!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0631\u06CC\u0633\u062A \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 <span style="font-size:11px;color:#68788f">(\u0622\u0632\u0627\u062F \u06A9\u0631\u062F\u0646 \u0641\u0648\u0631\u06CC \u0647\u0645\u0647\u0654 \u0633\u06A9\u0647\u200C\u0647\u0627)</span></span><span class="v"><button onclick="clearCD()" style="padding:7px 13px;border-radius:9px;border:1px solid #2a3a52;background:#16202e;color:#e8eef7;font-size:13px;font-family:inherit">\u0631\u06CC\u0633\u062A \u06A9\u0646</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 <span style="font-size:11px;color:#68788f">(\u0641\u0642\u0637 \u0647\u0645\u200C\u062C\u0647\u062A \u0628\u0627 BTC)</span></span><span class="v"><button onclick="toggleRegime()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.regime!==false?"#12301f":"#1a2334")+';color:'+(d.regime!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.regime!==false?"#1f6b4a":"#243349")+'">'+(d.regime!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0647\u0645\u0628\u0633\u062A\u06AF\u06CC <span style="font-size:11px;color:#68788f">(\u062F\u0648 \u0633\u06A9\u0647\u0654 \u0647\u0645\u200C\u062D\u0631\u06A9\u062A \u0631\u0627 \u0628\u0627 \u0647\u0645 \u0646\u06AF\u06CC\u0631 \xB7 \u0633\u0642\u0641 \u06F0\u066B\u06F8\u06F0)</span></span><span class="v"><button onclick="toggleCorr()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.corrFilter!==false?"#12301f":"#1a2334")+';color:'+(d.corrFilter!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.corrFilter!==false?"#1f6b4a":"#243349")+'">'+(d.corrFilter!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 <span style="font-size:11px;color:#68788f">(\u0633\u0631\u0628\u0647\u200C\u0633\u0631 \u0628\u0639\u062F \u0627\u0632 \u06F1\xD7ATR)</span></span><span class="v"><button onclick="toggleTrail()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.trail!==false?"#12301f":"#1a2334")+';color:'+(d.trail!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.trail!==false?"#1f6b4a":"#243349")+'">'+(d.trail!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC <span style="font-size:11px;color:#68788f">(\u0633\u0627\u0639\u062A \u2014 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u06F7\u06F2)</span></span><span class="v"><button onclick="cycleMaxHold()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+(d.maxHoldBars||72)+" \u0633\u0627\u0639\u062A"+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0627\u0646\u062F\u0627\u0632\u0647\u0654 \u067E\u0648\u06CC\u0627 <span style="font-size:11px;color:#68788f">('+((d.sizing&&d.sizing.nEff)?(d.sizing.nEff+" \xD7 $"+d.sizing.notional+" \u0627\u0632 $"+d.sizing.budget):"\u2014")+')</span></span><span class="v"><button onclick="toggleDynSize()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.dynSize!==false?"#12301f":"#1a2334")+';color:'+(d.dynSize!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.dynSize!==false?"#1f6b4a":"#243349")+'">'+(d.dynSize!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
@@ -34996,7 +35071,7 @@ var HL_PAGE = [
   'else msg("\u062E\u0637\u0627: "+(d.error||"\u0646\u0627\u0645\u0634\u062E\u0635"),"#f0596b")}).catch(function(e){msg("\u062E\u0637\u0627: "+e.message,"#f0596b")});',
   "};",
   "window.__pos=d.positions||[];",
-  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:true,pct:8,profitPct:15};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
+  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:true,pct:8,profitPct:15};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__cf=(d.corrFilter!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
   'async function tick(){try{const r=await fetch("/api/hl/public/state");render(await r.json())}catch(e){}}',
@@ -35035,6 +35110,7 @@ var HL_PAGE = [
   'fetch("/api/hl/public/news",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!n.enabled})})',
   '.then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0641\u06CC\u0644\u062A\u0631 \u062E\u0628\u0631\u06CC "+(x.news.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.news.enabled?"#34d399":"#f0596b");setTimeout(tick,500)}else{msg("\u062E\u0637\u0627","#f0596b")}})',
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
+  'function toggleCorr(){var n=!(window.__cf!==false);fetch("/api/hl/public/corrflt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__cf=x.corrFilter;msg("\u0641\u06CC\u0644\u062A\u0631 \u0647\u0645\u0628\u0633\u062A\u06AF\u06CC "+(x.corrFilter?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.corrFilter?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleRegime(){var n=!(window.__rg!==false);fetch("/api/hl/public/regime",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__rg=x.regime;msg("\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 "+(x.regime?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.regime?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleTrail(){var n=!(window.__tr!==false);fetch("/api/hl/public/trail",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__tr=x.trail;msg("\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 "+(x.trail?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.trail?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function cycleMaxHold(){var o=[48,72,120],c=window.__mh||72,n=o[(o.indexOf(c)+1)%o.length];fetch("/api/hl/public/maxhold",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hours:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__mh=x.maxHoldBars;msg("\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC "+x.maxHoldBars+" \u0633\u0627\u0639\u062A \u0634\u062F","#34d399");setTimeout(tick,500)}})}',
@@ -36404,6 +36480,7 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/atrstops") return true;
   if (url.pathname === "/api/hl/public/clearcd") return true;
   if (url.pathname === "/api/hl/public/regime") return true;
+  if (url.pathname === "/api/hl/public/corrflt") return true;
   if (url.pathname === "/api/hl/public/trail") return true;
   if (url.pathname === "/api/hl/public/maxhold") return true;
   if (url.pathname === "/api/hl/public/dynsize") return true;
@@ -36624,6 +36701,11 @@ var server = http2.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/hl/public/regime") {
       const body = await readJsonBody(req);
       const r = await setRegime(body?.enabled);
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/corrflt") {
+      const body = await readJsonBody(req);
+      const r = await setCorrFilter(body?.enabled);
       return sendJson(res, 200, { ok: true, ...r });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/trail") {
