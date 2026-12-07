@@ -33578,6 +33578,14 @@ var CFG = {
   flexLong: String(process.env.HL_FLEX_LONG || "0") === "1",
   // پیش‌فرض خاموش (بک‌تست: PF ۱٫۴۹→۱٫۶۰)
   flexLongScore: Number(process.env.HL_FLEX_LONG_SCORE || 0),
+  // خرید در بازگشت از اشباع فروش — بک‌تست ۳٫۳ ساله روی ۳۴ سکهٔ هایپرلیکوئید (کندل روزانه):
+  // خالص +۷۹٫۷٪ · افت ۴۳٫۴٪ · PF ۱٫۲۹ (پایهٔ بدون لانگ: +۱۸٫۹٪ · ۴۴٫۱٪ · ۱٫۱۷)
+  // نمونه +۷٫۳٪ و خارج از نمونه +۶۷٫۵٪ — هر دو نیمه مثبت · فلات آستانه ۲۶–۳۵
+  bounceLong: String(process.env.HL_BOUNCE_LONG || "1") !== "0",
+  bounceRsi: Number(process.env.HL_BOUNCE_RSI || 30),
+  // خرید با امتیاز (قاعدهٔ قدیمی «امتیاز ≥۶۰ و بالای MA50»): همان بک‌تست ⇒ −۶٫۳٪ و افت ۶۴٫۵٪
+  // و در ترکیب با قاعدهٔ بازگشت ⇒ −۳۲٪. پیش‌فرض خاموش.
+  longScore: String(process.env.HL_LONG_SCORE || "0") === "1",
   // استاپ/هدف نوسان‌محور: ۱٫۵ برابر ATR روزانه برای حد ضرر و ۲٫۵ برابر برای حد سود
   // (بک‌تست ۲۰۸ روزه: PF ۱٫۰۸ → ۱٫۲۵ · افت ۱۶٪ → ۱۳٪ · هر دو نیمه مثبت)
   // فیلتر رژیم بازار: فقط هم‌جهت با روند BTC (بک‌تست ۲۰۸ روزه: PF ۱٫۱۲ → ۱٫۳۳ · افت ۱۸٪ → ۱۳٪)
@@ -33633,6 +33641,9 @@ function load() {
   if (g.trail !== void 0) s.trail = g.trail;
   else if (s.trail === void 0) s.trail = CFG.trail;
   if (g.longFlex !== void 0) s.longFlex = g.longFlex;
+  if (g.bounceLong !== void 0) s.bounceLong = g.bounceLong;
+  if (g.bounceRsi !== void 0) s.bounceRsi = g.bounceRsi;
+  if (g.longScore !== void 0) s.longScore = g.longScore;
   else if (s.longFlex === void 0) s.longFlex = CFG.flexLong;
   if (g.reentryMin !== void 0) s.reentryMin = g.reentryMin;
   else if (s.reentryMin === void 0) s.reentryMin = CFG.reentryMin;
@@ -33687,6 +33698,7 @@ async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
           const signal = a?.summary?.signal || "NEUTRAL";
           const closes = closed.map((c) => c.close);
           const ma50 = smaLast(closes, Math.min(50, closes.length));
+          const ma20 = smaLast(closes, Math.min(20, closes.length));
           const e20 = (() => {
             const p = Math.min(20, closes.length);
             const k = 2 / (p + 1);
@@ -33725,6 +33737,7 @@ async function scan({ symbols = HL_UNIVERSE, bars = 300 } = {}) {
             score,
             signal,
             price: key ? Number(mids[key]) : price,
+            ma20,
             trendUp: ma50 ? price > ma50 : null,
             aboveE20: e20 ? price > e20 : null,
             h4up,
@@ -33979,7 +33992,8 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
     }
     const flexLongSig = flexLongOf(st) && r.score >= CFG.flexLongScore && r.h4AboveE20 === true;
     const shortSig = CFG.allowShort && r.score <= -shortScoreOf(st) && r.trendUp === false && (r.rsi ?? 100) < CFG.rsiMax;
-    const nearSignal = r.score >= CFG.minScore && r.trendUp === true || flexLongSig || shortSig;
+    const bounceSig = bounceLongOf(st) && btcRsi !== null && btcRsi < bounceRsiOf(st) && r.ma20 && r.price > r.ma20;
+    const nearSignal = longScoreOf(st) && r.score >= CFG.minScore && r.trendUp === true || flexLongSig || bounceSig || shortSig;
     if (nearSignal && news && news.globalShock) {
       const shockOk = shortSig && shockAllowsShort(st);
       if (!shockOk) {
@@ -34029,7 +34043,9 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       actions.push({ coin, action: "SKIP", reason: "\u0645\u0648\u0645\u0646\u062A\u0648\u0645 \u06F4 \u0633\u0627\u0639\u062A\u0647 \xB7 \u0642\u06CC\u0645\u062A \u062F\u0631 \u06F1\u06F2 \u0633\u0627\u0639\u062A \u06AF\u0630\u0634\u062A\u0647 \u0635\u0639\u0648\u062F\u06CC" });
       continue;
     }
-    if (r.score >= CFG.minScore && r.trendUp === true) {
+    if (bounceSig) {
+      candidates.push({ ...r, side: "long", bypassRegime: true, reason: `\u0628\u0627\u0632\u06AF\u0634\u062A \xB7 RSI \u0628\u06CC\u062A\u200C\u06A9\u0648\u06CC\u0646 ${Math.round(btcRsi)} < ${bounceRsiOf(st)} \xB7 \u0628\u0627\u0644\u0627\u06CC MA20` });
+    } else if (longScoreOf(st) && r.score >= CFG.minScore && r.trendUp === true) {
       candidates.push({ ...r, side: "long", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0628\u0627\u0644\u0627\u06CC MA50` });
     } else if (flexLongSig) {
       candidates.push({ ...r, side: "long", reason: `\u0627\u0645\u062A\u06CC\u0627\u0632 ${r.score} \xB7 \u0631\u0648\u0646\u062F \u06F4\u0633\u0627\u0639\u062A\u0647 \u0628\u0627\u0644\u0627\u06CC EMA20` });
@@ -34043,7 +34059,7 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
     if (btcBull !== null && btcBull !== void 0) {
       for (let i = candidates.length - 1; i >= 0; i--) {
         const c = candidates[i];
-        const ok = c.side === "long" ? btcBull === true : btcBull === false;
+        const ok = c.bypassRegime ? true : c.side === "long" ? btcBull === true : btcBull === false;
         if (!ok) {
           actions.push({
             coin: c.coin,
@@ -34719,6 +34735,34 @@ function flexLongOf(stArg) {
   const s = stArg || load();
   return s.longFlex === void 0 ? Boolean(CFG.flexLong) : Boolean(s.longFlex);
 }
+function bounceLongOf(stArg) {
+  const s = stArg || load();
+  return s.bounceLong === void 0 ? Boolean(CFG.bounceLong) : Boolean(s.bounceLong);
+}
+function bounceRsiOf(stArg) {
+  const s = stArg || load();
+  const v = Number(s.bounceRsi);
+  return Number.isFinite(v) && v >= 10 && v <= 45 ? Math.round(v) : CFG.bounceRsi;
+}
+async function setBounceLong(enabled) {
+  const v = enabled === void 0 ? true : Boolean(enabled);
+  saveSettings({ bounceLong: v });
+  return { bounceLong: v };
+}
+async function setBounceRsi(n2) {
+  const v = Math.max(10, Math.min(45, Math.round(Number(n2) || CFG.bounceRsi)));
+  saveSettings({ bounceRsi: v });
+  return { bounceRsi: v };
+}
+function longScoreOf(stArg) {
+  const s = stArg || load();
+  return s.longScore === void 0 ? Boolean(CFG.longScore) : Boolean(s.longScore);
+}
+async function setLongScore(enabled) {
+  const v = enabled === void 0 ? true : Boolean(enabled);
+  saveSettings({ longScore: v });
+  return { longScore: v };
+}
 function shortScoreOf(stArg) {
   const s = stArg || load();
   const v = Number(s.shortScore);
@@ -34900,6 +34944,9 @@ async function publicState() {
     news: newsBox,
     short4h: block4hOf(st),
     longFlex: flexLongOf(st),
+    bounceLong: bounceLongOf(st),
+    bounceRsi: bounceRsiOf(st),
+    longScore: longScoreOf(st),
     atrStops: atrStopsOf(st),
     regime: regimeOf(st),
     corrFilter: corrFilterOf(st),
@@ -35015,6 +35062,9 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u0631\u06CC\u0633\u062A \u06A9\u0648\u0644\u200C\u062F\u0627\u0648\u0646\u200C\u0647\u0627 <span style="font-size:11px;color:#68788f">(\u0622\u0632\u0627\u062F \u06A9\u0631\u062F\u0646 \u0641\u0648\u0631\u06CC \u0647\u0645\u0647\u0654 \u0633\u06A9\u0647\u200C\u0647\u0627)</span></span><span class="v"><button onclick="clearCD()" style="padding:7px 13px;border-radius:9px;border:1px solid #2a3a52;background:#16202e;color:#e8eef7;font-size:13px;font-family:inherit">\u0631\u06CC\u0633\u062A \u06A9\u0646</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 \u0628\u0627\u0632\u0627\u0631 <span style="font-size:11px;color:#68788f">(\u0641\u0642\u0637 \u0647\u0645\u200C\u062C\u0647\u062A \u0628\u0627 BTC)</span></span><span class="v"><button onclick="toggleRegime()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.regime!==false?"#12301f":"#1a2334")+';color:'+(d.regime!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.regime!==false?"#1f6b4a":"#243349")+'">'+(d.regime!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0641\u06CC\u0644\u062A\u0631 \u0647\u0645\u0628\u0633\u062A\u06AF\u06CC <span style="font-size:11px;color:#68788f">(\u062F\u0648 \u0633\u06A9\u0647\u0654 \u0647\u0645\u200C\u062D\u0631\u06A9\u062A \u0631\u0627 \u0628\u0627 \u0647\u0645 \u0646\u06AF\u06CC\u0631 \xB7 \u0633\u0642\u0641 \u06F0\u066B\u06F8\u06F0)</span></span><span class="v"><button onclick="toggleCorr()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.corrFilter!==false?"#12301f":"#1a2334")+';color:'+(d.corrFilter!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.corrFilter!==false?"#1f6b4a":"#243349")+'">'+(d.corrFilter!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u062E\u0631\u06CC\u062F \u062F\u0631 \u0628\u0627\u0632\u06AF\u0634\u062A \u0627\u0632 \u0627\u0634\u0628\u0627\u0639 \u0641\u0631\u0648\u0634 <span style="font-size:11px;color:#68788f">(RSI \u0628\u06CC\u062A\u200C\u06A9\u0648\u06CC\u0646 \u0632\u06CC\u0631 \u0622\u0633\u062A\u0627\u0646\u0647 + \u0642\u06CC\u0645\u062A \u0628\u0627\u0644\u0627\u06CC MA20 \xB7 \u0628\u06A9\u200C\u062A\u0633\u062A +\u06F7\u06F9\u066B\u06F7\u066A)</span></span><span class="v"><button onclick="toggleBounce()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.bounceLong!==false?"#12301f":"#1a2334")+';color:'+(d.bounceLong!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.bounceLong!==false?"#1f6b4a":"#243349")+'">'+(d.bounceLong!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u0622\u0633\u062A\u0627\u0646\u0647\u0654 RSI \u0628\u0627\u0632\u06AF\u0634\u062A <span style="font-size:11px;color:#68788f">(\u0628\u06CC\u062A\u200C\u06A9\u0648\u06CC\u0646 \xB7 \u0628\u06A9\u200C\u062A\u0633\u062A: \u06F3\u06F0)</span></span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setBR(-2)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+(d.bounceRsi===undefined?30:d.bounceRsi)+'</b><button onclick="setBR(2)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
+  `h+='<div class="r"><span class="k">\u062E\u0631\u06CC\u062F \u0628\u0627 \u0627\u0645\u062A\u06CC\u0627\u0632 (\u0642\u0627\u0639\u062F\u0647\u0654 \u0642\u062F\u06CC\u0645\u06CC) <span style="font-size:11px;color:#68788f">(\u0627\u0645\u062A\u06CC\u0627\u0632 \u2265\u06F6\u06F0 \u0648 \u0628\u0627\u0644\u0627\u06CC MA50 \xB7 \u0628\u06A9\u200C\u062A\u0633\u062A \u0645\u0646\u0641\u06CC \u21D2 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u062E\u0627\u0645\u0648\u0634)</span></span><span class="v"><button onclick="toggleLongScore()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.longScore===true?"#12301f":"#1a2334")+';color:'+(d.longScore===true?"#34d399":"#8fa0b8")+';border:1px solid '+(d.longScore===true?"#1f6b4a":"#243349")+'">'+(d.longScore===true?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 <span style="font-size:11px;color:#68788f">(\u0633\u0631\u0628\u0647\u200C\u0633\u0631 \u0628\u0639\u062F \u0627\u0632 \u06F1\xD7ATR)</span></span><span class="v"><button onclick="toggleTrail()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.trail!==false?"#12301f":"#1a2334")+';color:'+(d.trail!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.trail!==false?"#1f6b4a":"#243349")+'">'+(d.trail!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u062D\u062F \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC <span style="font-size:11px;color:#68788f">(\u0633\u0627\u0639\u062A \u2014 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u06F7\u06F2)</span></span><span class="v"><button onclick="cycleMaxHold()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+"#16202e"+';color:'+"#e8eef7"+';border:1px solid '+"#2a3a52"+'">'+(d.maxHoldBars||72)+" \u0633\u0627\u0639\u062A"+'</button></span></div>';`,
   `h+='<div class="r"><span class="k">\u0627\u0646\u062F\u0627\u0632\u0647\u0654 \u067E\u0648\u06CC\u0627 <span style="font-size:11px;color:#68788f">('+((d.sizing&&d.sizing.nEff)?(d.sizing.nEff+" \xD7 $"+d.sizing.notional+" \u0627\u0632 $"+d.sizing.budget):"\u2014")+')</span></span><span class="v"><button onclick="toggleDynSize()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(d.dynSize!==false?"#12301f":"#1a2334")+';color:'+(d.dynSize!==false?"#34d399":"#8fa0b8")+';border:1px solid '+(d.dynSize!==false?"#1f6b4a":"#243349")+'">'+(d.dynSize!==false?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button></span></div>';`,
@@ -35071,7 +35121,7 @@ var HL_PAGE = [
   'else msg("\u062E\u0637\u0627: "+(d.error||"\u0646\u0627\u0645\u0634\u062E\u0635"),"#f0596b")}).catch(function(e){msg("\u062E\u0637\u0627: "+e.message,"#f0596b")});',
   "};",
   "window.__pos=d.positions||[];",
-  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:true,pct:8,profitPct:15};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__cf=(d.corrFilter!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
+  "window.__mp=(d.cfg&&d.cfg.maxPositions)||3;window.__adx=(d.cfg&&d.cfg.minAdx);window.__nw=d.news||{};window.__gd=d.guard||{enabled:true,pct:8,profitPct:15};window.__tg=d.target||{enabled:false,usd:0,hit:false,total:0};window.__s4=(d.short4h!==false);window.__bl=(d.bounceLong!==false);window.__br=d.bounceRsi;window.__ls=(d.longScore===true);window.__re=(d.reentryMin===undefined?360:d.reentryMin);window.__lf=(d.longFlex!==false);window.__rg=(d.regime!==false);window.__cf=(d.corrFilter!==false);window.__mh=d.maxHoldBars||72;window.__dz=(d.dynSize!==false);window.__od=(d.onePerDay!==false);window.__sr=(d.shortRsi&&d.shortRsi.enabled!==false);window.__mc=d.marginCapPct||40;window.__ss=(d.shortScore===undefined?30:d.shortScore);window.__tr=(d.trail!==false);window.__atr=(d.atrStops!==false);",
   'document.getElementById("app").innerHTML=h;',
   'var bb=document.getElementById("btnAll");bb.style.display=d.positions.length?"block":"none";}',
   'async function tick(){try{const r=await fetch("/api/hl/public/state");render(await r.json())}catch(e){}}',
@@ -35110,6 +35160,9 @@ var HL_PAGE = [
   'fetch("/api/hl/public/news",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!n.enabled})})',
   '.then(function(r){return r.json()}).then(function(x){if(x.ok){msg("\u0641\u06CC\u0644\u062A\u0631 \u062E\u0628\u0631\u06CC "+(x.news.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.news.enabled?"#34d399":"#f0596b");setTimeout(tick,500)}else{msg("\u062E\u0637\u0627","#f0596b")}})',
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
+  'function toggleBounce(){var n=!(window.__bl!==false);fetch("/api/hl/public/bouncelong",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__bl=x.bounceLong;msg("\u062E\u0631\u06CC\u062F \u062F\u0631 \u0628\u0627\u0632\u06AF\u0634\u062A "+(x.bounceLong?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.bounceLong?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
+  'function setBR(dv){var c=(window.__br===undefined?30:window.__br)+dv;fetch("/api/hl/public/bouncelong",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({rsi:c})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__br=x.bounceRsi;msg("\u0622\u0633\u062A\u0627\u0646\u0647\u0654 RSI \u0628\u0627\u0632\u06AF\u0634\u062A: "+x.bounceRsi,"#34d399");setTimeout(tick,500)}})}',
+  'function toggleLongScore(){var n=!(window.__ls===true);fetch("/api/hl/public/longscore",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__ls=x.longScore;msg("\u062E\u0631\u06CC\u062F \u0628\u0627 \u0627\u0645\u062A\u06CC\u0627\u0632 "+(x.longScore?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.longScore?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleCorr(){var n=!(window.__cf!==false);fetch("/api/hl/public/corrflt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__cf=x.corrFilter;msg("\u0641\u06CC\u0644\u062A\u0631 \u0647\u0645\u0628\u0633\u062A\u06AF\u06CC "+(x.corrFilter?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.corrFilter?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleRegime(){var n=!(window.__rg!==false);fetch("/api/hl/public/regime",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__rg=x.regime;msg("\u0641\u06CC\u0644\u062A\u0631 \u0631\u0698\u06CC\u0645 "+(x.regime?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.regime?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
   'function toggleTrail(){var n=!(window.__tr!==false);fetch("/api/hl/public/trail",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:n})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__tr=x.trail;msg("\u062D\u062F \u0636\u0631\u0631 \u0645\u062A\u062D\u0631\u06A9 "+(x.trail?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+" \u0634\u062F",x.trail?"#34d399":"#f0596b");setTimeout(tick,500)}})}',
@@ -36481,6 +36534,8 @@ function isAuthorized(req, url) {
   if (url.pathname === "/api/hl/public/clearcd") return true;
   if (url.pathname === "/api/hl/public/regime") return true;
   if (url.pathname === "/api/hl/public/corrflt") return true;
+  if (url.pathname === "/api/hl/public/bouncelong") return true;
+  if (url.pathname === "/api/hl/public/longscore") return true;
   if (url.pathname === "/api/hl/public/trail") return true;
   if (url.pathname === "/api/hl/public/maxhold") return true;
   if (url.pathname === "/api/hl/public/dynsize") return true;
@@ -36701,6 +36756,19 @@ var server = http2.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/hl/public/regime") {
       const body = await readJsonBody(req);
       const r = await setRegime(body?.enabled);
+      return sendJson(res, 200, { ok: true, ...r });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/bouncelong") {
+      const body = await readJsonBody(req);
+      const out = {};
+      if (body?.rsi !== void 0) Object.assign(out, await setBounceRsi(body.rsi));
+      if (body?.enabled !== void 0) Object.assign(out, await setBounceLong(body.enabled));
+      if (!Object.keys(out).length) Object.assign(out, await setBounceLong(true));
+      return sendJson(res, 200, { ok: true, ...out });
+    }
+    if (req.method === "POST" && pathname === "/api/hl/public/longscore") {
+      const body = await readJsonBody(req);
+      const r = await setLongScore(body?.enabled);
       return sendJson(res, 200, { ok: true, ...r });
     }
     if (req.method === "POST" && pathname === "/api/hl/public/corrflt") {
