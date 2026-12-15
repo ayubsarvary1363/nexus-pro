@@ -34071,6 +34071,15 @@ async function runCycleInner({ dryRun = true, scanResult = null } = {}) {
       }
     }
   }
+  {
+    const tg = equityTargetOf(st);
+    if (tg.stop && tg.halted) {
+      for (const c of candidates) {
+        actions.push({ coin: c.coin, action: "SKIP", reason: `\u0647\u062F\u0641 \u0645\u0648\u062C\u0648\u062F\u06CC $${tg.usd} \u062E\u0648\u0631\u062F\u0647 \u0634\u062F \xB7 \u0631\u0628\u0627\u062A \u0645\u062A\u0648\u0642\u0641 \u0627\u0633\u062A (\u0627\u0632 \u067E\u0646\u0644 \xAB\u0634\u0631\u0648\u0639 \u062F\u0648\u0628\u0627\u0631\u0647\xBB \u0628\u0632\u0646)` });
+      }
+      candidates.length = 0;
+    }
+  }
   candidates.sort((a, b2) => (b2.side === "short" ? Math.abs(b2.score) : b2.score) - (a.side === "short" ? Math.abs(a.score) : a.score));
   const sz = sizingFor(equity, maxPosOf(st), st);
   for (const c of candidates) {
@@ -34506,6 +34515,10 @@ function equityTargetOf(stArg) {
     // گام: بعد از هر بار بستن، هدف این‌قدر بالاتر می‌رود تا حلقهٔ بستن/بازکردن پیش نیاید
     step: Number.isFinite(step) && step > 0 ? step : 5,
     hit: Boolean(g.equityTargetHit),
+    // حالت پس از رسیدن: false = بستن و ادامه با هدف بالاتر · true = بستن و توقف کامل
+    stop: Boolean(g.equityTargetStop),
+    // ربات متوقف شده است؟ (فقط در حالت stop) — تا از پنل «شروع دوباره» زده نشود وارد نمی‌شود
+    halted: Boolean(g.equityTargetHalted),
     lastHitAt: Number(g.equityTargetLastHitAt || 0)
   };
 }
@@ -34515,8 +34528,10 @@ async function setEquityTarget(patch = {}) {
   const step = patch.step === void 0 ? cur.step : Math.max(0.5, Math.min(1e3, Number(patch.step) || 5));
   const enabled = patch.enabled === void 0 ? cur.enabled : Boolean(patch.enabled);
   const p = { equityTargetUsd: usd, equityTargetEnabled: enabled, equityTargetStep: step };
+  if (patch.stop !== void 0) p.equityTargetStop = Boolean(patch.stop);
   if (patch.reset) {
     p.equityTargetHit = false;
+    p.equityTargetHalted = false;
     p.equityTargetLastHitAt = 0;
   }
   saveSettings(p);
@@ -34532,6 +34547,10 @@ async function checkEquityTarget({ dryRun = false } = {}) {
   if (total < t.usd) return { skipped: "under-target", ...snap };
   if (dryRun) return { triggered: true, dryRun: true, ...snap, closed: [] };
   const r = await closeAllPositions({ reason: `\u0647\u062F\u0641 \u0645\u0648\u062C\u0648\u062F\u06CC $${t.usd}` });
+  if (t.stop) {
+    saveSettings({ equityTargetHit: true, equityTargetHalted: true, equityTargetLastHitAt: Date.now() });
+    return { triggered: true, halted: true, ...snap, closed: r.closed, nextTarget: t.usd };
+  }
   const next = Math.max(t.usd + t.step, Math.round(total * 1.005 * 100) / 100);
   saveSettings({
     equityTargetUsd: Math.round(next * 100) / 100,
@@ -35049,6 +35068,9 @@ var HL_PAGE = [
   `h+='<div class="r"><span class="k">\u0633\u0648\u062F/\u0632\u06CC\u0627\u0646 \u0628\u0627\u0632</span><span class="v '+(d.upnl>=0?"up":"down")+'">'+mo(d.upnl)+'</span></div>';`,
   `h+='<div class="r"><span class="k">\u062F\u0631 \u0645\u0627\u0631\u062C\u06CC\u0646</span><span class="v">'+mo(d.marginUsed||0)+'</span></div>';`,
   `h+='<div class="r"><span class="k">\u0622\u0632\u0627\u062F (\u0642\u0627\u0628\u0644 \u0628\u0631\u062F\u0627\u0634\u062A)</span><span class="v">'+mo(d.freeMargin||0)+'</span></div>';`,
+  "var tg0=d.target||{enabled:false,usd:0,hit:false,halted:false,stop:false};",
+  `h+='<div class="r"><span class="k">\u0647\u062F\u0641 \u0645\u0648\u062C\u0648\u062F\u06CC <span style="font-size:11px;color:#68788f">'+goalNote(tg0)+'</span></span><span class="v" style="display:flex;align-items:center;gap:8px"><b style="color:'+(tg0.usd&&tg0.enabled&&!tg0.halted?"#34d399":"#8fa0b8")+'">'+(tg0.usd?mo(tg0.usd):"\u2014")+'</b><button onclick="askTarget()" style="padding:6px 11px;border-radius:8px;background:#16202e;color:#e8eef7;border:1px solid #2a3a52;font-size:12px;font-family:inherit">\u062A\u0639\u06CC\u06CC\u0646</button><button onclick="toggleTarget()" style="padding:6px 11px;border-radius:8px;font-size:12px;font-weight:700;font-family:inherit;background:'+(tg0.enabled?"#12301f":"#1a2334")+';color:'+(tg0.enabled?"#34d399":"#8fa0b8")+';border:1px solid '+(tg0.enabled?"#1f6b4a":"#243349")+'">'+(tg0.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</button>'+goalResetBtn(tg0)+'</span></div>';`,
+  `h+='<div class="r"><span class="k">\u067E\u0633 \u0627\u0632 \u0631\u0633\u06CC\u062F\u0646 \u0628\u0647 \u0647\u062F\u0641 <span style="font-size:11px;color:#68788f">(\u0647\u0645\u0647\u0654 \u067E\u0648\u0632\u06CC\u0634\u0646\u200C\u0647\u0627 \u0628\u0633\u062A\u0647 \u0645\u06CC\u200C\u0634\u0648\u0646\u062F)</span></span><span class="v"><button onclick="toggleTargetStop()" style="padding:7px 13px;border-radius:9px;font-size:12px;font-weight:700;font-family:inherit;background:'+(tg0.stop?"#3a1f26":"#1a2334")+';color:'+(tg0.stop?"#f0596b":"#8fa0b8")+';border:1px solid '+(tg0.stop?"#6b2331":"#243349")+'">'+(tg0.stop?"\u062A\u0648\u0642\u0641 \u06A9\u0627\u0645\u0644":"\u0627\u062F\u0627\u0645\u0647 \u0628\u0627 \u0647\u062F\u0641 \u0628\u0627\u0644\u0627\u062A\u0631")+'</button></span></div>';`,
   "var gd=d.guard||{enabled:false,pct:18,profitPct:35};",
   `h+='<div class="r"><span class="k">\u06AF\u0627\u0631\u062F \u0633\u0648\u062F/\u0632\u06CC\u0627\u0646</span><span class="v" style="color:'+(gd.enabled?"#34d399":"#7d8ca3")+'">'+(gd.enabled?"\u0631\u0648\u0634\u0646":"\u062E\u0627\u0645\u0648\u0634")+'</span></div>';`,
   `h+='<div class="r"><span class="k">\u0622\u0633\u062A\u0627\u0646\u0647\u0654 \u0632\u06CC\u0627\u0646</span><span class="v" style="display:flex;align-items:center;gap:10px"><button onclick="setPct(-2,0)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">\u2212</button><b>'+gd.pct+'\u066A</b><button onclick="setPct(2,0)" style="width:30px;height:30px;border-radius:8px;background:#1a2334;color:#8fa0b8;border:1px solid #243349;font-size:16px;font-family:inherit">+</button></span></div>';`,
@@ -35200,6 +35222,9 @@ var HL_PAGE = [
   'fetch("/api/hl/public/guard",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(isP?{profitPct:p}:{pct:p})})',
   '.then(function(r){return r.json()}).then(function(d){if(d.ok){msg((isP?"\u0622\u0633\u062A\u0627\u0646\u0647\u0654 \u0633\u0648\u062F ":"\u0622\u0633\u062A\u0627\u0646\u0647\u0654 \u0632\u06CC\u0627\u0646 ")+(isP?d.guard.profitPct:d.guard.pct)+"\u066A","#34d399");setTimeout(tick,400)}else{msg("\u062E\u0637\u0627: "+(d.error||"?"),"#f0596b")}})',
   '.catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
+  'function goalNote(t){if(t.halted)return "\u062E\u0648\u0631\u062F\u0647 \u0634\u062F \xB7 \u0631\u0628\u0627\u062A \u0645\u062A\u0648\u0642\u0641 \u0627\u0633\u062A";if(!t.usd)return "\u062A\u0639\u06CC\u06CC\u0646 \u0646\u0634\u062F\u0647";if(!t.enabled)return "\u0647\u062F\u0641 \u062E\u0627\u0645\u0648\u0634 \u0627\u0633\u062A";return t.stop?"\u0628\u0627 \u0631\u0633\u06CC\u062F\u0646\u060C \u0647\u0645\u0647 \u0628\u0633\u062A\u0647 \u0648 \u0631\u0628\u0627\u062A \u0645\u062A\u0648\u0642\u0641 \u0645\u06CC\u200C\u0634\u0648\u062F":"\u0628\u0627 \u0631\u0633\u06CC\u062F\u0646\u060C \u0647\u0645\u0647 \u0628\u0633\u062A\u0647 \u0648 \u0647\u062F\u0641 \u0628\u0627\u0644\u0627\u062A\u0631 \u0645\u06CC\u200C\u0631\u0648\u062F";}',
+  `function goalResetBtn(t){return t.hit?' <button onclick="resetTarget()" style="padding:6px 11px;border-radius:8px;background:#1a2334;color:#ffd166;border:1px solid #4a3a1f;font-size:12px;font-family:inherit">\u0634\u0631\u0648\u0639 \u062F\u0648\u0628\u0627\u0631\u0647</button>':"";}`,
+  'function toggleTargetStop(){var t=window.__tg||{};fetch("/api/hl/public/target",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({stop:!(t.stop===true)})}).then(function(r){return r.json()}).then(function(x){if(x.ok){window.__tg=x.target;msg("\u067E\u0633 \u0627\u0632 \u0647\u062F\u0641: "+(((x.target||{}).stop)?"\u0628\u0633\u062A\u0646 \u0648 \u062A\u0648\u0642\u0641":"\u0628\u0633\u062A\u0646 \u0648 \u0627\u062F\u0627\u0645\u0647"),"#34d399");setTimeout(tick,400)}}).catch(function(){msg("\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647","#f0596b")})}',
   "function setTarget(delta){var tg=window.__tg||{usd:0,enabled:false};var v=Math.max(0,Math.round((Number(tg.usd||0)+delta)*100)/100);",
   "if(v<1&&delta<0)v=0;",
   'fetch("/api/hl/public/target",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({usd:v,enabled:v>0?true:tg.enabled})})',
@@ -36805,6 +36830,7 @@ var server = http2.createServer(async (req, res) => {
         enabled: body?.enabled,
         usd: body?.usd,
         step: body?.step,
+        stop: body?.stop,
         reset: Boolean(body?.reset)
       });
       let check = null;
